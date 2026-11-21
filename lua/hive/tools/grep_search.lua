@@ -174,10 +174,10 @@ Refers to line 335 of the init.lua file</grepSearchTool>]]
       if type(data) == "table" then
         local results = #data
         local results_msg = fmt("Searched text for `%s`, %d results\n```\n%s\n```", query, results, output)
-        chat:add_tool_output(self, fmt(llm_output, results_msg), results_msg)
+        chat:add_tool_output(self, { content = fmt(llm_output, results_msg), display = results_msg })
       else
         local no_results_msg = fmt("Searched text for `%s`, no results", query)
-        chat:add_tool_output(self, fmt(llm_output, no_results_msg), no_results_msg)
+        chat:add_tool_output(self, { content = fmt(llm_output, no_results_msg), display = no_results_msg })
       end
     end),
 
@@ -188,20 +188,15 @@ Refers to line 335 of the init.lua file</grepSearchTool>]]
       log:debug("[Grep Search Tool] Error output: %s", stderr)
 
       local error_output = fmt("Searched text for `%s`, error:\n```\n%s\n```", query, errors)
-      chat:add_tool_output(self, error_output)
+      chat:add_tool_output(self, { content = error_output })
     end),
 
     rejected = compat.output_rejected(function(self, meta)
       local helpers = require("codecompanion.interactions.chat.tools.builtin.helpers")
       local message = "The user rejected the grep search tool"
-      if compat.is_new_api() then
-        local opts = vim.tbl_extend("force", { message = message }, meta.opts or {})
-        opts.tools = meta.tools
-        helpers.rejected(self, opts)
-      else
-        local opts = vim.tbl_extend("force", { message = message }, meta.opts or {})
-        helpers.rejected(self, meta.tools, meta.cmd, opts)
-      end
+      local opts = vim.tbl_extend("force", { message = message }, meta.opts or {})
+      opts.tools = meta.tools
+      helpers.rejected(self, opts)
     end),
   },
 }

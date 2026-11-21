@@ -196,7 +196,7 @@ return vim.tbl_deep_extend("force", {}, openai, {
 
     -- Handle tool calls with OpenRouter's thought signature support
     chat_output = function(self, data, tools)
-      local adapter_utils = require("codecompanion.utils.adapters")
+      local adapter_utils = require("codecompanion.adapters.utils")
       if not data or data == "" then return nil end
 
       local data_mod = type(data) == "table" and data.body or adapter_utils.clean_streamed_data(data)

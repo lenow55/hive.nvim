@@ -644,7 +644,7 @@ Optional: priority (critical/high/medium/low), dependencies (array of task IDs)]
         command,
         output
       )
-      chat:add_tool_output(self, output, user_output)
+      chat:add_tool_output(self, { content = output, display = user_output })
     end),
 
     ---@param self CodeCompanion.Tool.Swarm
@@ -656,7 +656,7 @@ Optional: priority (critical/high/medium/low), dependencies (array of task IDs)]
       local command = self.args and self.args.command or "unknown"
 
       local error_output = fmt("Swarm %s failed:\n%s", command, output)
-      chat:add_tool_output(self, error_output, error_output)
+      chat:add_tool_output(self, { content = error_output })
     end),
   },
 }

@@ -184,11 +184,11 @@ For finding files by pattern across the codebase, prefer file_search or grep_sea
         local count = #data
         local output = table.concat(data, "\n")
         local results_msg = fmt("Listed `%s`, %d entries:\n```\n%s\n```", path, count, output)
-        chat:add_tool_output(self, fmt(llm_output, results_msg), results_msg)
+        chat:add_tool_output(self, { content = fmt(llm_output, results_msg), display = results_msg })
       else
         -- Empty or message
         local msg = fmt("Listed `%s`: %s", path, data)
-        chat:add_tool_output(self, fmt(llm_output, msg), msg)
+        chat:add_tool_output(self, { content = fmt(llm_output, msg), display = msg })
       end
     end),
 
@@ -207,20 +207,15 @@ For finding files by pattern across the codebase, prefer file_search or grep_sea
         path,
         errors
       )
-      chat:add_tool_output(self, error_output)
+      chat:add_tool_output(self, { content = error_output })
     end),
 
     rejected = compat.output_rejected(function(self, meta)
       local helpers = require("codecompanion.interactions.chat.tools.builtin.helpers")
       local message = "The user rejected listing the directory"
-      if compat.is_new_api() then
-        local opts = vim.tbl_extend("force", { message = message }, meta.opts or {})
-        opts.tools = meta.tools
-        helpers.rejected(self, opts)
-      else
-        local opts = vim.tbl_extend("force", { message = message }, meta.opts or {})
-        helpers.rejected(self, meta.tools, meta.cmd, opts)
-      end
+      local opts = vim.tbl_extend("force", { message = message }, meta.opts or {})
+      opts.tools = meta.tools
+      helpers.rejected(self, opts)
     end),
   },
 }

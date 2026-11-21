@@ -1065,7 +1065,7 @@ The user has answered your questions. Use their responses to proceed with the ta
 
       local user_output = "✓ Questions answered"
 
-      chat:add_tool_output(self, llm_output, user_output)
+      chat:add_tool_output(self, { content = llm_output, display = user_output })
     end),
 
     ---Format the error message
@@ -1084,14 +1084,14 @@ The user has answered your questions. Use their responses to proceed with the ta
           reason
         )
         local user_output = "✗ Questions rejected"
-        chat:add_tool_output(self, llm_output, user_output)
+        chat:add_tool_output(self, { content = llm_output, display = user_output })
       elseif error_msg:match("[Cc]ancelled") then
         local llm_output =
           "The user cancelled the questions form. They may not want to answer right now. Consider proceeding with reasonable defaults or rephrasing your questions."
         local user_output = "✗ Questions cancelled"
-        chat:add_tool_output(self, llm_output, user_output)
+        chat:add_tool_output(self, { content = llm_output, display = user_output })
       else
-        chat:add_tool_output(self, fmt("Error asking user questions: %s", error_msg))
+        chat:add_tool_output(self, { content = fmt("Error asking user questions: %s", error_msg) })
       end
     end),
   },

@@ -161,7 +161,7 @@ The skill instructions above are now loaded. Follow them to complete the user's 
 
       local user_output = fmt("✓ Loaded skill: %s", self.args.name)
 
-      chat:add_tool_output(self, llm_output, user_output)
+      chat:add_tool_output(self, { content = llm_output, display = user_output })
     end),
 
     error = compat.output_error(function(self, stderr, meta)
@@ -170,17 +170,17 @@ The skill instructions above are now loaded. Follow them to complete the user's 
 
       local error_output = fmt("Failed to load skill '%s': %s", self.args.name or "unknown", errors)
 
-      chat:add_tool_output(self, error_output, fmt("✗ Failed to load skill: %s", self.args.name or "unknown"))
+      chat:add_tool_output(self, { content = error_output, display = fmt("✗ Failed to load skill: %s", self.args.name or "unknown") })
     end),
 
     rejected = compat.output_rejected(function(self, meta)
       local chat = meta.tools.chat
-      chat:add_tool_output(self, fmt("User rejected loading skill '%s'", self.args.name))
+      chat:add_tool_output(self, { content = fmt("User rejected loading skill '%s'", self.args.name) })
     end),
 
     cancelled = compat.output_cancelled(function(self, meta)
       local chat = meta.tools.chat
-      chat:add_tool_output(self, fmt("Skill loading was cancelled"))
+      chat:add_tool_output(self, { content = fmt("Skill loading was cancelled") })
     end),
   },
 }

@@ -70,13 +70,13 @@ local function build_worker_tool(args)
       success = compat.output_success(function(self, stdout, meta)
         local chat = meta.tools.chat
         local output = vim.iter(stdout):flatten():join("\n")
-        chat:add_tool_output(self, output, output)
+        chat:add_tool_output(self, { content = output })
       end),
       error = compat.output_error(function(self, stderr, meta)
         local chat = meta.tools.chat
         local output = vim.iter(stderr):flatten():join("\n")
         local error_output = fmt("Swarm %s failed: %s", args.name, output)
-        chat:add_tool_output(self, error_output, error_output)
+        chat:add_tool_output(self, { content = error_output })
       end),
     },
   }

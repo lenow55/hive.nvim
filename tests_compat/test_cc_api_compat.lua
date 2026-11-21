@@ -1,6 +1,6 @@
--- API compatibility tests for codecompanion.nvim internals
--- Validates that the APIs hive depends on still exist and have
--- the expected shape. Run via: make test-compat
+-- API compatibility tests for codecompanion.nvim v20 internals
+-- Validates that the CodeCompanion APIs hive depends on still exist and
+-- have the expected v20 shape. Run via: make test-compat
 --
 -- These tests catch breaking changes that affect hive:
 -- 1. Tool registration: how tools are configured in cc_config.interactions.chat.tools
@@ -48,6 +48,9 @@ local function make_mock_tools()
       bufnr = 0,
       tool_registry = { flags = {} },
       add_tool_output = function() end,
+      -- Present so the agentic loop (agent_loop.after_tools) can finalize a
+      -- completed tool run in the orchestrator tests without erroring.
+      submit = function() end,
     },
     constants = { STATUS_SUCCESS = "success", STATUS_ERROR = "error" },
     status = "success",
@@ -87,10 +90,9 @@ T["ToolRegistry"]["has core methods"] = function()
   expect.equality(has_method(instance, "clear"), true)
 end
 
-T["ToolRegistry"]["has add_single_tool method (develop only)"] = function()
+T["ToolRegistry"]["has add_single_tool method"] = function()
   local instance = make_registry()
-  -- add_single_tool was extracted as a public method on develop; main only has add()
-  if not has_method(instance, "add_single_tool") then MiniTest.skip("add_single_tool not present (main branch)") end
+  -- v20 exposes add_single_tool as a public method on ToolRegistry
   expect.equality(has_method(instance, "add_single_tool"), true)
 end
 
@@ -102,9 +104,9 @@ T["ToolRegistry signatures"] = new_set()
 
 T["ToolRegistry signatures"]["add() param count matches known API"] = function()
   local _, ToolRegistry = make_registry()
+  -- v20: add(self, name, opts)
   local nparams = get_nparams(ToolRegistry.add)
-  local known = (nparams == 4 or nparams == 3)
-  expect.equality(known, true)
+  expect.equality(nparams, 3)
 end
 
 T["ToolRegistry signatures"]["add_group() param count"] = function()
@@ -202,7 +204,7 @@ T["Tools module"]["resolve() handles callback as function"] = function()
   expect.equality(resolved.name, "test_tool")
 end
 
-T["Tools module"]["resolve() with callback-as-table"] = function()
+T["Tools module"]["resolve() ignores callback-as-table"] = function()
   local Tools = require("codecompanion.interactions.chat.tools")
 
   local mock_tool = {
@@ -212,8 +214,10 @@ T["Tools module"]["resolve() with callback-as-table"] = function()
     system_prompt = "test",
   }
 
-  -- callback as table: works on main (returns table directly),
-  -- broken on develop (falls through to inline, returns wrapper)
+  -- v20 only treats `callback` as a function. A table is not invoked and
+  -- resolve falls through to the inline branch, returning the config table
+  -- itself. This documents why hive must ALWAYS register tools with
+  -- callback-as-function.
   local tool_config = {
     callback = mock_tool,
     description = "Test tool",
@@ -221,25 +225,21 @@ T["Tools module"]["resolve() with callback-as-table"] = function()
   }
 
   local resolved = Tools.resolve(tool_config)
-
-  -- On main: resolved IS mock_tool (callback-as-table handled)
-  -- On develop: resolved is the wrapper itself (no name, no cmds)
-  -- Either way, this documents the behavior — the important thing is
-  -- that extra NEVER uses callback-as-table (tested below)
-  expect.equality(type(resolved), "table")
+  expect.equality(resolved, tool_config)
+  expect.equality(resolved.name, nil)
 end
 
-T["Tools module"]["resolve() handles path-based tools (develop only)"] = function()
+T["Tools module"]["resolve() handles path-based tools"] = function()
   local Tools = require("codecompanion.interactions.chat.tools")
 
-  -- path-based resolution was added on develop; main uses callback strings
+  -- v20 builtin tools are configured by `path`
   local tool_config = {
     path = "interactions.chat.tools.builtin.read_file",
     description = "Read a file",
   }
 
   local ok, resolved = pcall(Tools.resolve, tool_config)
-  if not ok then MiniTest.skip("path-based resolution not supported (main branch)") end
+  expect.equality(ok, true)
   expect.equality(type(resolved), "table")
   expect.equality(resolved.name, "read_file")
 end
@@ -343,10 +343,8 @@ T["Orchestrator signatures"]["handler.setup receives (self, meta_or_tools)"] = f
   expect.equality(captured_args.self.name, "test")
   expect.equality(type(captured_args.meta), "table")
 
-  -- New API: meta = { tools = tools }; Old API: meta IS tools (has bufnr)
-  local has_tools_key = captured_args.meta.tools ~= nil
-  local is_tools_directly = captured_args.meta.bufnr ~= nil
-  expect.equality(has_tools_key or is_tools_directly, true)
+  -- v20: meta = { tools = tools }
+  expect.equality(captured_args.meta.tools ~= nil, true)
 end
 
 T["Orchestrator signatures"]["output.success arg order"] = function()
@@ -374,11 +372,9 @@ T["Orchestrator signatures"]["output.success arg order"] = function()
   orch:_setup_handlers()
   orch.output.success("mock_cmd")
 
-  -- New API: success(self, stdout, { cmd, tools }) -> arg3 has .tools
-  -- Old API: success(self, tools, cmd, stdout)     -> arg2 has .bufnr
-  local new_api = (type(captured.arg3) == "table" and captured.arg3.tools ~= nil)
-  local old_api = (type(captured.arg2) == "table" and captured.arg2.bufnr ~= nil)
-  expect.equality(new_api or old_api, true)
+  -- v20: success(self, stdout, { cmd, tools }) -> arg3 has .tools
+  expect.equality(type(captured.arg3), "table")
+  expect.equality(captured.arg3.tools ~= nil, true)
 end
 
 T["Orchestrator signatures"]["output.rejected arg structure"] = function()
@@ -404,11 +400,10 @@ T["Orchestrator signatures"]["output.rejected arg structure"] = function()
   orch:_setup_handlers()
   orch.output.rejected("mock_cmd", { reason = "test" })
 
-  -- New API: rejected(self, { cmd, tools, opts })  -> arg2 has .tools and .cmd
-  -- Old API: rejected(self, tools, cmd, opts)      -> arg2 has .bufnr
-  local new_api = (type(captured.arg2) == "table" and captured.arg2.tools ~= nil and captured.arg2.cmd ~= nil)
-  local old_api = (type(captured.arg2) == "table" and captured.arg2.bufnr ~= nil)
-  expect.equality(new_api or old_api, true)
+  -- v20: rejected(self, { cmd, tools, opts }) -> arg2 has .tools and .cmd
+  expect.equality(type(captured.arg2), "table")
+  expect.equality(captured.arg2.tools ~= nil, true)
+  expect.equality(captured.arg2.cmd ~= nil, true)
 end
 
 T["Orchestrator signatures"]["output.error arg order"] = function()
@@ -433,11 +428,9 @@ T["Orchestrator signatures"]["output.error arg order"] = function()
   orch:_setup_handlers()
   orch.output.error("mock_cmd")
 
-  -- New API: error(self, stderr|nil, { cmd, tools }) -> arg3 has .tools
-  -- Old API: error(self, tools, cmd, stderr)         -> arg2 has .bufnr
-  local new_api = (type(captured.arg3) == "table" and captured.arg3.tools ~= nil)
-  local old_api = (type(captured.arg2) == "table" and captured.arg2.bufnr ~= nil)
-  expect.equality(new_api or old_api, true)
+  -- v20: error(self, stderr|nil, { cmd, tools }) -> arg3 has .tools
+  expect.equality(type(captured.arg3), "table")
+  expect.equality(captured.arg3.tools ~= nil, true)
 end
 
 -- ============================================================================
@@ -460,10 +453,8 @@ end
 T["Tool helpers"]["helpers.rejected param count"] = function()
   local helpers = require("codecompanion.interactions.chat.tools.builtin.helpers")
   local nparams = get_nparams(helpers.rejected)
-  -- Old API: rejected(self, tools, cmd, opts) = 4
-  -- New API: rejected(self, opts) = 2
-  local known = (nparams == 2 or nparams == 4)
-  expect.equality(known, true)
+  -- v20: rejected(self, opts)
+  expect.equality(nparams, 2)
 end
 
 -- ============================================================================
@@ -738,13 +729,13 @@ T["Compat detection"]["compat module loads"] = function()
   expect.equality(type(compat), "table")
 end
 
-T["Compat detection"]["is_new_api agrees with structural markers"] = function()
+T["Compat detection"]["is_new_api is always true and structural markers hold"] = function()
   local compat = require("hive.tools.compat")
 
-  -- Structural marker: cmd_tool factory only exists in new API
+  -- Structural v20 markers: the cmd_tool factory and the orchestrator
+  -- wrapping tools in { tools = ... }
   local has_cmd_tool = pcall(require, "codecompanion.interactions.chat.tools.builtin.cmd_tool")
 
-  -- Orchestrator signature probe: new API wraps tools in { tools = ... }
   local Orchestrator = require("codecompanion.interactions.chat.tools.orchestrator")
   local captured_meta = nil
   local orch = Orchestrator.new(make_mock_tools(), 1)
@@ -762,8 +753,8 @@ T["Compat detection"]["is_new_api agrees with structural markers"] = function()
   orch.handlers.setup()
 
   local is_structurally_new = has_cmd_tool or (captured_meta and captured_meta.tools ~= nil)
-  local compat_says = compat.is_new_api()
-  expect.equality(compat_says, is_structurally_new)
+  expect.equality(is_structurally_new, true)
+  expect.equality(compat.is_new_api(), true)
 end
 
 T["Compat detection"]["handler_setup normalizes meta for current API"] = function()
@@ -793,32 +784,17 @@ end
 
 -- ============================================================================
 -- Chat:add_message index positioning
--- Ensures that both opts.index (main) and _meta.index (develop) are respected.
--- This catches the 9f659f14 refactor that moved index from opts to _meta.
+-- v20 inserts a message at `_meta.index` (set via opts._meta). Hive passes
+-- `_meta.index` when positioning messages (e.g. the prune viewer, agent
+-- system prompts). This checks the API surface the code relies on.
 -- ============================================================================
 
 T["add_message index"] = new_set()
 
-T["add_message index"]["opts.index or _meta.index inserts at position"] = function()
-  local config = require("codecompanion.config")
+T["add_message index"]["Chat exposes new and add_message"] = function()
   local Chat = require("codecompanion.interactions.chat")
-
-  -- Probe which mechanism the current branch uses
-  -- by inspecting the source of add_message
-  local src = debug.getinfo(Chat.new, "S").source
-  -- We can't easily create a full Chat, so test the contract structurally:
-  -- confirm that the branch supports at least ONE of the two index mechanisms.
-
-  -- On develop: message._meta.index is checked
-  -- On main: opts.index is checked
-  -- Our code passes BOTH for compat, so we just verify the API exists
   expect.equality(type(Chat.new), "function")
-
-  -- Structural check: look for add_message on the prototype
-  -- We can't instantiate Chat without an adapter, but we can check the module
-  local chat_mod_src = src or ""
-  -- At minimum, verify the module loaded and has new
-  expect.equality(chat_mod_src ~= "", true)
+  expect.equality(type(Chat.add_message), "function")
 end
 
 -- ============================================================================
@@ -860,45 +836,35 @@ T["Runner cmds signature"]["run_tool passes opts table with output_cb"] = functi
   local runner = Runner.new({ index = 1, orchestrator = orch, cmd = orch.tool.cmds[1] })
   runner:setup(nil)
 
-  -- New API: arg3 = { input, output_cb }, arg4 = nil
-  -- Old API: arg3 = input, arg4 = output_handler (function)
-  local new_api = type(captured.arg3) == "table" and type(captured.arg3.output_cb) == "function"
-  local old_api = type(captured.arg4) == "function"
-  expect.equality(new_api or old_api, true)
+  -- v20: arg3 = { input, output_cb, register_job }, arg4 = nil
+  expect.equality(type(captured.arg3), "table")
+  expect.equality(type(captured.arg3.output_cb), "function")
+  expect.equality(captured.arg4, nil)
 end
 
 -- ============================================================================
 -- Builtin tool config keys
--- Validates that builtin tools use the expected config keys.
--- Main uses `callback` (string); develop uses `path` (string).
--- Extra must adapt to whichever is present.
+-- Validates that builtin tools use the expected v20 config keys.
 -- ============================================================================
 
 T["Builtin tool config"] = new_set()
 
-T["Builtin tool config"]["builtin tools have callback or path"] = function()
+T["Builtin tool config"]["builtin tools have path"] = function()
   local config = require("codecompanion.config")
   local tools = config.interactions.chat.tools
 
-  -- Check a known builtin tool (read_file exists on both branches)
+  -- v20 builtin tools are configured by `path`
   local read_file_cfg = tools["read_file"]
   expect.equality(type(read_file_cfg), "table")
-
-  -- Main: callback = "interactions.chat.tools.builtin.read_file"
-  -- Develop: path = "interactions.chat.tools.builtin.read_file"
-  local has_callback = type(read_file_cfg.callback) == "string"
-  local has_path = type(read_file_cfg.path) == "string"
-  expect.equality(has_callback or has_path, true)
+  expect.equality(type(read_file_cfg.path), "string")
 end
 
-T["Builtin tool config"]["cmd_runner or run_command exists"] = function()
+T["Builtin tool config"]["run_command exists"] = function()
   local config = require("codecompanion.config")
   local tools = config.interactions.chat.tools
 
-  -- Main has cmd_runner; develop renamed to run_command
-  local has_cmd_runner = tools["cmd_runner"] ~= nil
-  local has_run_command = tools["run_command"] ~= nil
-  expect.equality(has_cmd_runner or has_run_command, true)
+  -- v20 renamed cmd_runner to run_command
+  expect.equality(tools["run_command"] ~= nil, true)
 end
 
 return T

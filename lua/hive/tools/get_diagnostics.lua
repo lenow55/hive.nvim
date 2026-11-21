@@ -463,27 +463,22 @@ Results are sorted by severity (errors first) then by line number.]],
         user_output = fmt("Retrieved diagnostics from `%s` (%s)", filepath, summary)
       end
 
-      chat:add_tool_output(self, llm_output, user_output)
+      chat:add_tool_output(self, { content = llm_output, display = user_output })
     end),
 
     error = compat.output_error(function(self, stderr, meta)
       local chat = meta.tools.chat
       local errors = vim.iter(stderr):flatten():join("\n")
       log:debug("[Get Diagnostics Tool] Error output: %s", stderr)
-      chat:add_tool_output(self, errors)
+      chat:add_tool_output(self, { content = errors })
     end),
 
     rejected = compat.output_rejected(function(self, meta)
       local message = "The user rejected the get diagnostics tool"
       local tool_helpers = require("codecompanion.interactions.chat.tools.builtin.helpers")
-      if compat.is_new_api() then
-        local opts = vim.tbl_extend("force", { message = message }, meta.opts or {})
-        opts.tools = meta.tools
-        tool_helpers.rejected(self, opts)
-      else
-        local opts = vim.tbl_extend("force", { message = message }, meta.opts or {})
-        tool_helpers.rejected(self, meta.tools, meta.cmd, opts)
-      end
+      local opts = vim.tbl_extend("force", { message = message }, meta.opts or {})
+      opts.tools = meta.tools
+      tool_helpers.rejected(self, opts)
     end),
   },
 }

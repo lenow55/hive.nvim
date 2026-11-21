@@ -145,13 +145,13 @@ return {
 
       local ok_ids, numeric_ids = pcall(vim.json.decode, raw)
       if not ok_ids or not numeric_ids then
-        chat:add_tool_output(self, "Failed to parse prune IDs", "✗ Prune failed")
+        chat:add_tool_output(self, { content = "Failed to parse prune IDs", display = "✗ Prune failed" })
         return
       end
 
       local manager = require("hive.prune.context_pruning").instance()
       if not manager then
-        chat:add_tool_output(self, "Context pruning manager not initialized", "✗ Prune failed")
+        chat:add_tool_output(self, { content = "Context pruning manager not initialized", display = "✗ Prune failed" })
         return
       end
 
@@ -184,20 +184,20 @@ return {
       end
       local user_output = fmt(" Pruned %d output(s) (~%d tokens saved)", result.pruned, result.tokens_saved)
 
-      chat:add_tool_output(self, llm_output, user_output)
+      chat:add_tool_output(self, { content = llm_output, display = user_output })
     end),
     error = compat.output_error(function(self, stderr, meta)
       local chat = meta.tools.chat
       local errors = vim.iter(stderr):flatten():join("\n")
-      chat:add_tool_output(self, fmt("Prune failed: %s", errors), "✗ Prune failed")
+      chat:add_tool_output(self, { content = fmt("Prune failed: %s", errors), display = "✗ Prune failed" })
     end),
     rejected = compat.output_rejected(function(self, meta)
       local chat = meta.tools.chat
-      chat:add_tool_output(self, "User rejected pruning operation")
+      chat:add_tool_output(self, { content = "User rejected pruning operation" })
     end),
     cancelled = compat.output_cancelled(function(self, meta)
       local chat = meta.tools.chat
-      chat:add_tool_output(self, "Pruning was cancelled")
+      chat:add_tool_output(self, { content = "Pruning was cancelled" })
     end),
   },
 }

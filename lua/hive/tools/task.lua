@@ -984,7 +984,7 @@ The user can navigate to subagent chats with keymap to see detailed output.]],
 
       local user_output = table.concat(user_lines, "\n")
 
-      chat:add_tool_output(self, output, user_output)
+      chat:add_tool_output(self, { content = output, display = user_output })
     end),
 
     error = compat.output_error(function(self, stderr, meta)
@@ -1053,7 +1053,7 @@ The user can navigate to subagent chats with keymap to see detailed output.]],
 
       local user_output = table.concat(user_lines, "\n")
 
-      chat:add_tool_output(self, output, user_output)
+      chat:add_tool_output(self, { content = output, display = user_output })
     end),
   },
 }

@@ -496,7 +496,7 @@ Example workflow:
       if type(result) ~= "table" or not result.todos then
         -- Fallback for unexpected format
         local output = vim.iter(stdout):flatten():join("\n")
-        chat:add_tool_output(self, output, output)
+        chat:add_tool_output(self, { content = output })
         return
       end
 
@@ -518,7 +518,7 @@ Task list %s. Continue with your work.]],
 
       local user_output = build_user_output_write(todos, action)
 
-      chat:add_tool_output(self, llm_output, user_output)
+      chat:add_tool_output(self, { content = llm_output, display = user_output })
 
       if _active_viewer and _active_viewer.chat_bufnr == chat.bufnr then
         vim.schedule(function()
@@ -541,14 +541,14 @@ Task list %s. Continue with your work.]],
       log:debug("[TodoWrite Tool] Error: %s", errors)
 
       local error_output = fmt("%s Failed to update task list: %s", ICONS.cancelled, errors)
-      chat:add_tool_output(self, error_output, error_output)
+      chat:add_tool_output(self, { content = error_output })
     end),
 
     ---@param self CodeCompanion.Tool.TodoWrite
     ---@param meta table
     rejected = compat.output_rejected(function(self, meta)
       local chat = meta.tools.chat
-      chat:add_tool_output(self, "User rejected task list update", "Task list update cancelled")
+      chat:add_tool_output(self, { content = "User rejected task list update", display = "Task list update cancelled" })
     end),
   },
 }
@@ -641,7 +641,7 @@ Use this to:
       if type(result) ~= "table" or not result.todos then
         -- Fallback for unexpected format
         local output = vim.iter(stdout):flatten():join("\n")
-        chat:add_tool_output(self, output, output)
+        chat:add_tool_output(self, { content = output })
         return
       end
 
@@ -659,7 +659,7 @@ Review the task list above and continue with your work.]],
 
       local user_output = build_user_output_read(todos)
 
-      chat:add_tool_output(self, llm_output, user_output)
+      chat:add_tool_output(self, { content = llm_output, display = user_output })
     end),
 
     ---@param self CodeCompanion.Tool.TodoRead
@@ -671,14 +671,14 @@ Review the task list above and continue with your work.]],
       log:debug("[TodoRead Tool] Error: %s", errors)
 
       local error_output = fmt("%s Failed to read task list: %s", ICONS.cancelled, errors)
-      chat:add_tool_output(self, error_output, error_output)
+      chat:add_tool_output(self, { content = error_output })
     end),
 
     ---@param self CodeCompanion.Tool.TodoRead
     ---@param meta table
     rejected = compat.output_rejected(function(self, meta)
       local chat = meta.tools.chat
-      chat:add_tool_output(self, "User rejected reading task list", "Task list read cancelled")
+      chat:add_tool_output(self, { content = "User rejected reading task list", display = "Task list read cancelled" })
     end),
   },
 }

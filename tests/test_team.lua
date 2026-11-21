@@ -40,8 +40,8 @@ local T = new_set({
             add_message = function(self, message)
               table.insert(self.messages, vim.deepcopy(message))
             end,
-            add_tool_output = function(self, _tool, output)
-              table.insert(self.tool_outputs, output)
+            add_tool_output = function(self, _tool, opts)
+              table.insert(self.tool_outputs, opts)
             end,
             submit = function(self)
               self.submits = self.submits + 1

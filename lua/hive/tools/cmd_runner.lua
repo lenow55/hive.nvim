@@ -449,7 +449,7 @@ Do NOT use for file edits unless explicitly approved.
         local llm_output = fmt(output, fmt("There was an error running the `%s` command:", self.args.cmd), errors)
         local user_output = fmt(output, fmt("`%s` error", self.args.cmd), errors)
 
-        chat:add_tool_output(self, llm_output, user_output)
+        chat:add_tool_output(self, { content = llm_output, display = user_output })
       end
     end),
 
@@ -460,29 +460,9 @@ Do NOT use for file edits unless explicitly approved.
       return fmt("Run the command `%s`?", self.args.cmd)
     end),
 
-    -- ---Rejection message back to the LLM
-    -- ---@param self CodeCompanion.Tool.HiveCmdRunner
-    -- ---@param meta { tools: CodeCompanion.Tools, cmd: string, opts: table }
-    -- rejected = compat.output_rejected(function(self, meta)
-    --   local helpers = require("codecompanion.interactions.chat.tools.builtin.helpers")
-    --   local message = fmt("The user rejected the execution of the `%s` command", self.args.cmd)
-    --   if compat.is_new_api() then
-    --     local opts = vim.tbl_extend("force", { message = message }, meta or {})
-    --     helpers.rejected(self, opts)
-    --   else
-    --     local opts = vim.tbl_extend("force", { message = message }, meta.opts or {})
-    --     helpers.rejected(self, meta.tools, meta.cmd, opts)
-    --   end
-    --   -- Workaround: orchestrator's rejection path doesn't auto-submit to the LLM,
-    --   -- so we explicitly submit so the LLM can respond to the rejection.
-    --   local chat = compat.is_new_api() and meta.tools and meta.tools.chat or meta.tools and meta.tools.chat
-    --   if chat and chat.submit then vim.schedule(function()
-    --     chat:submit({ auto_submit = true })
-    --   end) end
-    -- end),
     ---Rejection message back to the LLM
     ---@param self CodeCompanion.Tool.RunCommand
-    ---@param meta {tools: CodeCompanion.Tools, cmd: string, opts: table}
+    ---@param meta { tools: CodeCompanion.Tools, cmd: table, opts: table }
     ---@return nil
     rejected = function(self, meta)
       local helpers = require("codecompanion.interactions.chat.tools.builtin.helpers")
@@ -506,9 +486,9 @@ Do NOT use for file edits unless explicitly approved.
           self.args.cmd,
           output
         )
-        return chat:add_tool_output(self, message)
+        return chat:add_tool_output(self, { content = message })
       end
-      return chat:add_tool_output(self, "There was no output from the cmd_runner tool")
+      return chat:add_tool_output(self, { content = "There was no output from the cmd_runner tool" })
     end),
 
     ---Handle cancellation
@@ -518,7 +498,7 @@ Do NOT use for file edits unless explicitly approved.
       local chat = meta.tools and meta.tools.chat
       if chat then
         local message = fmt("The `%s` command was cancelled", self.args.cmd)
-        chat:add_tool_output(self, message)
+        chat:add_tool_output(self, { content = message })
       end
     end),
   },

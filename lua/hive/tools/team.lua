@@ -504,13 +504,13 @@ Use this when you want durable specialists that stay alive and can be reawakened
         command,
         output
       )
-      chat:add_tool_output(self, output, user_output)
+      chat:add_tool_output(self, { content = output, display = user_output })
     end),
     error = compat.output_error(function(self, stderr, meta)
       local chat = meta.tools.chat
       local output = vim.iter(stderr):flatten():join("\n")
       local error_output = fmt("Team command failed:\n%s", output)
-      chat:add_tool_output(self, error_output, error_output)
+      chat:add_tool_output(self, { content = error_output })
     end),
   },
 }

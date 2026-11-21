@@ -835,7 +835,7 @@ Unlike task delegation (for work completion), consult is for getting expert opin
 
       local user_output = table.concat(user_lines, "\n")
 
-      chat:add_tool_output(self, llm_output, user_output)
+      chat:add_tool_output(self, { content = llm_output, display = user_output })
     end),
 
     error = compat.output_error(function(self, stderr, meta)
@@ -844,7 +844,7 @@ Unlike task delegation (for work completion), consult is for getting expert opin
       local info = get_advisor_info(self.args.advisor_type)
 
       local error_output = fmt("Consultation with %s failed:\n%s", info.display_name, output)
-      chat:add_tool_output(self, error_output, error_output)
+      chat:add_tool_output(self, { content = error_output })
     end),
   },
 }
