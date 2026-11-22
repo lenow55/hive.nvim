@@ -1086,4 +1086,32 @@ function M.register(name, agent)
   M._register_agent_groups()
 end
 
+---Build the delegation roster text (names + descriptions of all task subagents
+---and advisors) from the registry. Exposed so user configs can embed the live
+---roster into a primary agent's system prompt (e.g. a `definitions.build`
+---override) without duplicating the formatting logic.
+---@return string text
+function M.build_subagent_roster_text()
+  local registry = require("hive.agents.registry")
+
+  local parts = { "AVAILABLE SUBAGENTS (delegate via the task tool):" }
+  local roster = registry.subagent_roster({ advisor = false, swarm = false })
+  if roster ~= "" then table.insert(parts, roster) end
+
+  local advisor_lines = {}
+  for name, agent in pairs(registry.agents) do
+    if agent.type == "subagent" and agent.is_advisor then
+      local desc = agent.description or "no description"
+      table.insert(advisor_lines, string.format("- %s: %s", name, desc))
+    end
+  end
+  if #advisor_lines > 0 then
+    table.sort(advisor_lines)
+    table.insert(parts, "ADVISORS (consult via the consult tool):")
+    table.insert(parts, table.concat(advisor_lines, "\n"))
+  end
+
+  return table.concat(parts, "\n")
+end
+
 return M

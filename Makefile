@@ -19,9 +19,14 @@ deps/mini.test:
 deps/plenary.nvim:
 	git clone --filter=blob:none https://github.com/nvim-lua/plenary.nvim $@
 
-verify-markdown: deps/codecompanion.nvim
+verify-markdown: deps/mini.test deps/codecompanion.nvim
 	@echo "Verifying markdown-defined subagents reach the task tool..."
 	@nvim --headless --noplugin -u scripts/minimal_init.lua -c "luafile scripts/verify_markdown_subagents.lua"
+
+deps/codecompanion.nvim:
+	@mkdir -p deps
+	@rm -rf $@
+	git clone --filter=blob:none --branch $(CC_BRANCH) https://github.com/olimorris/codecompanion.nvim $@
 
 format:
 	@stylua .

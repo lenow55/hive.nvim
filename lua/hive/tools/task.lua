@@ -802,7 +802,7 @@ local function build_task_description()
     "- Isolated analysis that shouldn't clutter main conversation",
     "- Tasks that benefit from specialized tool sets",
     "",
-    'Example parallel call:',
+    "Example parallel call:",
     "{",
     '  "tasks": [',
     '    {"subagent_type": "explorer", "description": "Find auth files", "prompt": "Search for authentication..."},',
@@ -860,7 +860,7 @@ return {
               properties = {
                 subagent_type = {
                   type = "string",
-                  description = "Which subagent: 'explorer' for codebase exploration, 'general' for research, 'analyzer' for code analysis. Defaults to 'explorer' if omitted or invalid.",
+                  description = "Which subagent to use - see the full roster in the tool description. Defaults to 'explorer' if omitted or invalid.",
                   default = DEFAULT_SUBAGENT_TYPE,
                   enum = require("hive.agents.registry").get_task_subagent_names(),
                 },
