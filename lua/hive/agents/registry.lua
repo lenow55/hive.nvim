@@ -767,4 +767,50 @@ function M.register(name, agent)
   M.agents[name] = agent
 end
 
+---Sync a merged agent table into the registry (upsert per agent).
+---Called by the agents module after all agents (built-in, definitions,
+---markdown) are merged, so that tools that resolve subagents through the
+---registry (task, consult) can see markdown-defined subagents.
+---@param agents table<string, Hive.Agent>
+function M.sync(agents)
+  for name, agent in pairs(agents) do
+    M.agents[name] = agent
+  end
+end
+
+---Build a one-line roster entry for a subagent.
+---@param agent Hive.Agent
+---@return string|nil line
+local function subagent_roster_line(agent)
+  local name = agent.name
+  if not name then return nil end
+  local desc = agent.description or ""
+  if desc == "" then
+    return string.format("- %s: no description", name)
+  end
+  return string.format("- %s: %s", name, desc)
+end
+
+---Build a roster (list of names + descriptions) for subagents matching a filter.
+---Used by task/consult tool schemas so the LLM can see markdown-defined
+---subagents, not just the built-in ones.
+---@param filter? { advisor?: boolean, swarm?: boolean } Optional filter (same as get_subagent_names)
+---@return string lines
+function M.subagent_roster(filter)
+  local lines = {}
+  for name, agent in pairs(M.agents) do
+    if agent.type == "subagent" then
+      if filter.advisor == true and not agent.is_advisor then goto continue end
+      if filter.advisor == false and agent.is_advisor then goto continue end
+      if filter.swarm == true and not agent.is_swarm then goto continue end
+      if filter.swarm == false and agent.is_swarm then goto continue end
+      local line = subagent_roster_line(agent)
+      if line then table.insert(lines, line) end
+      ::continue::
+    end
+  end
+  table.sort(lines)
+  return table.concat(lines, "\n")
+end
+
 return M

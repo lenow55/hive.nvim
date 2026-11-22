@@ -35,12 +35,6 @@ function M.setup(config)
   local registry = require("hive.agents.registry")
   M._agents = registry.get_all()
 
-  if M._config.definitions then
-    for name, agent in pairs(M._config.definitions) do
-      M._agents[name] = vim.tbl_deep_extend("force", M._agents[name] or {}, agent)
-    end
-  end
-
   local markdown = require("hive.agents.markdown")
 
   if M._config.load_default_agents ~= false then
@@ -58,6 +52,18 @@ function M.setup(config)
     local loaded = markdown.load_from_dir(M._config.load_from_dir)
     M._agents = vim.tbl_deep_extend("force", M._agents, loaded)
   end
+
+  -- Apply explicit `definitions` AFTER markdown so they win over markdown
+  -- agents of the same name (explicit config beats file-based discovery).
+  if M._config.definitions then
+    for name, agent in pairs(M._config.definitions) do
+      M._agents[name] = vim.tbl_deep_extend("force", M._agents[name] or {}, agent)
+    end
+  end
+
+  -- Sync the merged agent table into the registry so tools that resolve
+  -- subagents through the registry (task, consult) can see markdown agents.
+  registry.sync(M._agents)
 
   M._register_agent_groups()
   M._setup_keymap()
@@ -83,7 +89,9 @@ function M._register_agent_groups()
   if not tools_config.groups then tools_config.groups = {} end
 
   for name, agent in pairs(M._agents) do
-    if agent.tools and #agent.tools > 0 then
+    -- "inherit" toolsets are resolved at activation time from the parent
+    -- chat, so they cannot be registered as a static tool group.
+    if type(agent.tools) == "table" and #agent.tools > 0 then
       tools_config.groups["agent_" .. name] = {
         description = agent.description or fmt("Agent: %s", name),
         system_prompt = nil,
@@ -644,7 +652,7 @@ end
 ---Activate an agent on a chat
 ---@param agent_name string
 ---@param chat table CodeCompanion.Chat instance
----@param opts? { silent?: boolean } Options (silent suppresses notifications)
+---@param opts? { silent?: boolean, parent_chat?: table } Options (silent suppresses notifications; parent_chat is the chat to inherit tools from when agent.tools == "inherit")
 ---@return boolean success
 function M.activate(agent_name, chat, opts)
   opts = opts or {}
@@ -680,7 +688,7 @@ function M.activate(agent_name, chat, opts)
   end
 
   if current_agent then M._cleanup_current_agent(chat, current_agent) end
-  M._apply_agent(chat, agent, agent_name)
+  M._apply_agent(chat, agent, agent_name, opts.parent_chat)
   M._chat_agents[chat.bufnr] = agent_name
 
   if previous_agent and agent.type == "agent" then
@@ -770,13 +778,14 @@ end
 ---@param chat table
 ---@param agent Hive.Agent
 ---@param agent_name string
+---@param parent_chat? table Parent chat to inherit tools from when agent.tools == "inherit"
 ---@private
-function M._apply_agent(chat, agent, agent_name)
+function M._apply_agent(chat, agent, agent_name, parent_chat)
   local opts = agent.opts or {}
 
   if not opts.include_default_system_prompt then chat:remove_tagged_message("system_prompt_from_config") end
 
-  M._add_agent_tools(chat, agent, agent_name)
+  M._add_agent_tools(chat, agent, agent_name, parent_chat)
   M._apply_agent_system_prompt(chat, agent, agent_name)
   M._apply_agent_opts(agent)
 
@@ -790,9 +799,11 @@ end
 ---@param chat table
 ---@param agent Hive.Agent
 ---@param agent_name string
+---@param parent_chat? table Parent chat to inherit tools from when agent.tools == "inherit"
 ---@private
-function M._add_agent_tools(chat, agent, agent_name)
-  if not agent.tools or #agent.tools == 0 then return end
+function M._add_agent_tools(chat, agent, agent_name, parent_chat)
+  local tool_names = M._resolve_agent_tools(agent, parent_chat)
+  if not tool_names or #tool_names == 0 then return end
 
   local cc_config = require("codecompanion.config")
   local tools_config = cc_config.interactions.chat.tools
@@ -808,7 +819,7 @@ function M._add_agent_tools(chat, agent, agent_name)
       chat.tool_registry:add_group(group_name, tools_config)
     end
   else
-    for _, tool_name in ipairs(agent.tools) do
+    for _, tool_name in ipairs(tool_names) do
       if chat.tool_registry.in_use[tool_name] then goto continue end
 
       local tool_config = tools_config[tool_name]
@@ -833,6 +844,44 @@ function M._add_agent_tools(chat, agent, agent_name)
 
     if chat.tool_registry.add_tool_system_prompt then chat.tool_registry:add_tool_system_prompt() end
   end
+end
+
+---Resolve an agent's tool list to a concrete set of tool names.
+---Supports `tools = "inherit"`, which resolves to the toolset of the parent
+---chat (the chat that spawned this agent). Falls back to the built-in
+---`build` agent's toolset when no parent is available.
+---@param agent Hive.Agent
+---@param parent_chat? table
+---@return string[]
+function M._resolve_agent_tools(agent, parent_chat)
+  local tools = agent.tools
+  if type(tools) == "string" and tools == "inherit" then
+    local parent_tools
+    if parent_chat and parent_chat.tool_registry and parent_chat.tool_registry.in_use then
+      local names = {}
+      for name, in_use in pairs(parent_chat.tool_registry.in_use) do
+        if in_use then table.insert(names, name) end
+      end
+      parent_tools = names
+    end
+    if parent_tools and #parent_tools > 0 then
+      table.sort(parent_tools)
+      return parent_tools
+    end
+    -- No parent available: inherit the default build toolset so the subagent
+    -- still has the full tool arsenal.
+    local build = M._agents.build
+    if build and type(build.tools) == "table" then
+      local names = {}
+      for _, name in ipairs(build.tools) do
+        table.insert(names, name)
+      end
+      table.sort(names)
+      return names
+    end
+    return {}
+  end
+  return tools or {}
 end
 
 ---Get tool from hive
@@ -1032,6 +1081,8 @@ end
 ---@param agent Hive.Agent
 function M.register(name, agent)
   M._agents[name] = agent
+  local registry = require("hive.agents.registry")
+  registry.register(name, agent)
   M._register_agent_groups()
 end
 

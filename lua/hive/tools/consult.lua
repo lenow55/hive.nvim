@@ -662,6 +662,43 @@ end
 -- Tool Definition
 -- ============================================================================
 
+---Build the consult tool description, embedding a live roster of available
+---advisors (built-in plus markdown-defined) so the LLM knows who it can
+---consult. Markdown agents are loaded before the agents module registers
+---the consult tool, so the roster already includes them at require time.
+---@return string
+local function build_consult_description()
+  local registry = require("hive.agents.registry")
+  local roster = registry.subagent_roster({ advisor = true })
+
+  local lines = {
+    "Consult a specialist advisor for expert guidance on complex decisions, code review, or analysis.",
+    "",
+    "Unlike task delegation (for work completion), consult is for getting expert opinions and recommendations.",
+    "",
+    "**When to use consult:**",
+    "- Complex architectural decisions with multiple trade-offs",
+    "- After completing significant implementation (self-review)",
+    "- After 2+ failed fix attempts (fresh perspective)",
+    "- Security concerns or vulnerability analysis",
+    "- Performance bottlenecks and optimization strategy",
+    "",
+    "**Advisor types:**",
+    roster,
+    "",
+    "**Tips:**",
+    "- Be specific in your question - vague questions get vague answers",
+    "- Include relevant context (file paths, code snippets, constraints)",
+    "- Set urgency appropriately - blocking issues get prioritized treatment",
+    "- The advisor will read files as needed to provide informed guidance",
+    "",
+    "**Follow-up:**",
+    "- After receiving advice, you can send follow-up questions using follow_up=true and the consultation_id from the previous response",
+  }
+
+  return table.concat(lines, "\n")
+end
+
 ---@class CodeCompanion.Tool.Consult: CodeCompanion.Tools.Tool
 return {
   name = "consult",
@@ -705,38 +742,14 @@ return {
     type = "function",
     ["function"] = {
       name = "consult",
-      description = [[Consult a specialist advisor for expert guidance on complex decisions, code review, or analysis.
-
-Unlike task delegation (for work completion), consult is for getting expert opinions and recommendations.
-
-**When to use consult:**
-- Complex architectural decisions with multiple trade-offs
-- After completing significant implementation (self-review)
-- After 2+ failed fix attempts (fresh perspective)
-- Security concerns or vulnerability analysis
-- Performance bottlenecks and optimization strategy
-
-**Advisor types:**
-- **sage**: Strategic and architectural guidance. Use for complex decisions, unfamiliar patterns, or when you need a second opinion on approach.
-- **reviewer**: Code review after completing work. Gets feedback on correctness, maintainability, and patterns.
-- **security**: Security analysis. Use for authentication, authorization, input validation, or data protection concerns.
-- **performance**: Performance optimization. Use for bottlenecks, scaling decisions, or efficiency improvements.
-
-**Tips:**
-- Be specific in your question - vague questions get vague answers
-- Include relevant context (file paths, code snippets, constraints)
-- Set urgency appropriately - blocking issues get prioritized treatment
-- The advisor will read files as needed to provide informed guidance
-
-**Follow-up:**
-- After receiving advice, you can send follow-up questions using follow_up=true and the consultation_id from the previous response]],
+      description = build_consult_description(),
       parameters = {
         type = "object",
         properties = {
           advisor_type = {
             type = "string",
-            enum = { "sage", "reviewer", "security", "performance" },
-            description = "Which specialist to consult: sage (architecture/strategy), reviewer (code review), security (vulnerabilities), performance (optimization)",
+            enum = require("hive.agents.registry").get_advisor_names(),
+            description = "Which specialist to consult: see the advisor types listed in the tool description",
           },
           question = {
             type = "string",

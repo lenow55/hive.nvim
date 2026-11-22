@@ -186,14 +186,17 @@ function M.create_hierarchy_session(args)
 end
 
 ---Activate agent, add prompt message, and submit
----@param args { child_chat: table, agent_name: string, prompt: string, silent?: boolean }
+---@param args { child_chat: table, agent_name: string, prompt: string, silent?: boolean, parent_chat?: table }
 ---@return boolean success
 function M.activate_and_submit(args)
   local agents = require("hive.agents")
   local cc_config = require("codecompanion.config")
   local hierarchy = require("hive.agents.hierarchy")
 
-  local ok = agents.activate(args.agent_name, args.child_chat, { silent = args.silent ~= false })
+  local ok = agents.activate(args.agent_name, args.child_chat, {
+    silent = args.silent ~= false,
+    parent_chat = args.parent_chat,
+  })
   if not ok then
     log:error("[Lifecycle] Failed to activate agent: %s", args.agent_name)
     return false
@@ -313,6 +316,7 @@ function M.spawn_child(args)
     agent_name = args.agent_name,
     prompt = args.prompt,
     silent = args.silent,
+    parent_chat = args.parent_chat,
   })
 
   if not ok then return nil, nil end

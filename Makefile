@@ -19,6 +19,10 @@ deps/mini.test:
 deps/plenary.nvim:
 	git clone --filter=blob:none https://github.com/nvim-lua/plenary.nvim $@
 
+verify-markdown: deps/codecompanion.nvim
+	@echo "Verifying markdown-defined subagents reach the task tool..."
+	@nvim --headless --noplugin -u scripts/minimal_init.lua -c "luafile scripts/verify_markdown_subagents.lua"
+
 format:
 	@stylua .
 
@@ -27,4 +31,4 @@ testFile:
 	@echo "Running test $(FILE)..."
 	nvim --headless --noplugin -u scripts/minimal_init.lua -c "lua MiniTest.run_file('$(FILE)')"
 
-.PHONY: all test test-compat format testFile
+.PHONY: all test test-compat verify-markdown format testFile

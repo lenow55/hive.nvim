@@ -773,6 +773,50 @@ end
 -- Tool Definition
 -- ============================================================================
 
+---Build the task tool description, embedding a live roster of available
+---subagents (built-in plus markdown-defined) so the LLM knows what it can
+---delegate to. Markdown agents are loaded before the agents module registers
+---the task tool, so the roster already includes them at require time.
+---@return string
+local function build_task_description()
+  local registry = require("hive.agents.registry")
+  local roster = registry.subagent_roster({ advisor = false, swarm = false })
+
+  local lines = {
+    "Delegate one or more tasks to specialized subagents. Each subagent runs in its own context with focused tools and returns results when complete.",
+    "",
+    "SINGLE TASK: Provide one task in the tasks array for sequential execution.",
+    "PARALLEL TASKS: Provide multiple tasks to run them ALL SIMULTANEOUSLY for faster results.",
+    "",
+    "Use subagents for:",
+    "- Exploring/researching code: Fast codebase exploration with read-only tools",
+    "- Running analyses: Code analysis, diagnostics, and finding issues",
+    "- General research tasks: Multi-step research that may need command execution",
+    "",
+    "Available subagents:",
+    roster,
+    "",
+    "When to use subagents:",
+    "- Complex exploration that needs focused context",
+    "- PARALLEL research tasks - spawn multiple subagents at once for speed",
+    "- Isolated analysis that shouldn't clutter main conversation",
+    "- Tasks that benefit from specialized tool sets",
+    "",
+    'Example parallel call:',
+    "{",
+    '  "tasks": [',
+    '    {"subagent_type": "explorer", "description": "Find auth files", "prompt": "Search for authentication..."},',
+    '    {"subagent_type": "analyzer", "description": "Check API errors", "prompt": "Analyze the API routes..."}',
+    "  ]",
+    "}",
+    "",
+    "The parent waits for ALL subagents to complete and receives consolidated results.",
+    "The user can navigate to subagent chats with keymap to see detailed output.",
+  }
+
+  return table.concat(lines, "\n")
+end
+
 ---@class CodeCompanion.Tool.Task
 return {
   name = "task",
@@ -804,37 +848,7 @@ return {
     type = "function",
     ["function"] = {
       name = "task",
-      description = [[Delegate one or more tasks to specialized subagents. Each subagent runs in its own context with focused tools and returns results when complete.
-
-SINGLE TASK: Provide one task in the tasks array for sequential execution.
-PARALLEL TASKS: Provide multiple tasks to run them ALL SIMULTANEOUSLY for faster results.
-
-Use subagents for:
-- Exploring/researching code (explorer): Fast codebase exploration with read-only tools
-- Running analyses (analyzer): Code analysis, diagnostics, and finding issues
-- General research tasks (general): Multi-step research that may need command execution
-
-Available subagents:
-- explorer: Fast codebase exploration (read-only). Use for finding files, searching code, understanding structure.
-- general: General research and multi-step tasks. Can run commands for information gathering.
-- analyzer: Code analysis and diagnostics. Use for finding issues, checking errors, analyzing patterns.
-
-When to use subagents:
-- Complex exploration that needs focused context
-- PARALLEL research tasks - spawn multiple subagents at once for speed
-- Isolated analysis that shouldn't clutter main conversation
-- Tasks that benefit from specialized tool sets
-
-Example parallel call:
-{
-  "tasks": [
-    {"subagent_type": "explorer", "description": "Find auth files", "prompt": "Search for authentication..."},
-    {"subagent_type": "analyzer", "description": "Check API errors", "prompt": "Analyze the API routes..."}
-  ]
-}
-
-The parent waits for ALL subagents to complete and receives consolidated results.
-The user can navigate to subagent chats with keymap to see detailed output.]],
+      description = build_task_description(),
       parameters = {
         type = "object",
         properties = {

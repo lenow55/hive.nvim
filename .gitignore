@@ -1,6 +1,7 @@
 deps/
 bugs/
 PRIVATE_PLANNING/
+.hive/
 
 # Docs
 node_modules/
