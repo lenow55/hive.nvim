@@ -543,7 +543,7 @@ Optional: priority (critical/high/medium/low), dependencies (array of task IDs)]
                 tools = {
                   type = "array",
                   items = { type = "string" },
-                  description = "Tool names available to this agent (e.g., 'read_file', 'insert_edit_into_file')",
+                  description = "Tool names available to this agent (e.g., 'read_file', 'edit_file')",
                 },
               },
               required = { "name", "category", "system_prompt" },

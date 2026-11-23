@@ -400,7 +400,7 @@ return {
       description = [[Retrieve diagnostics (errors, warnings, info, hints) from a file.
 
 Use this tool to:
-1. Validate changes after using insert_edit_into_file to ensure no syntax issues or regressions were introduced.
+1. Validate changes after using edit_file to ensure no syntax issues or regressions were introduced.
 2. Check for errors or warnings in a file before making edits.
 3. Identify what problems need to be fixed in a codebase.
 4. Get specific diagnostic details including line numbers, severity, and messages.

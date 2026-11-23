@@ -16,7 +16,7 @@ local M = {}
 ---@class Hive.AgentPermissions
 ---@field can_spawn_subagents boolean Can use task tool to spawn children
 ---@field can_edit_files boolean Can use file modification tools
----@field can_run_commands boolean Can use cmd_runner
+---@field can_run_commands boolean Can use shell command tools (run_command / cmd_runner)
 
 ---@class Hive.AgentOpts
 ---@field include_default_system_prompt? boolean
