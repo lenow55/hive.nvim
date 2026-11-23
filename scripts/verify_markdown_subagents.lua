@@ -82,9 +82,7 @@ local function list_md_agents(dir)
     if not name then break end
     if (ftype == "file" or ftype == "link") and name:match("%.md$") then
       local stem = vim.fn.fnamemodify(name, ":t:r")
-      if stem ~= "README" then
-        table.insert(names, stem)
-      end
+      if stem ~= "README" then table.insert(names, stem) end
     end
   end
   table.sort(names)
@@ -92,9 +90,7 @@ local function list_md_agents(dir)
 end
 
 local user_agents = list_md_agents(agents_dir)
-if #user_agents == 0 then
-  print("SKIP: no markdown agents in " .. agents_dir .. " (checks 1-4b, 5b, 7 skipped)")
-end
+if #user_agents == 0 then print("SKIP: no markdown agents in " .. agents_dir .. " (checks 1-4b, 5b, 7 skipped)") end
 
 -- ============================================================================
 -- 1. Every markdown agent is registered in the agents module.
@@ -108,12 +104,13 @@ for _, name in ipairs(user_agents) do
 end
 
 -- ============================================================================
--- 2. Every subagent is synced into the registry.
+-- 2. Every subagent is synced into the registry; non-advisor subagents are
+--    in the task tool's enum (advisors route to consult, not task).
 -- ============================================================================
 for _, name in ipairs(user_agents) do
   local agent = registry.get(name)
   check(("registry.sync knows markdown agent %q"):format(name), agent ~= nil)
-  if agent and agent.type == "subagent" then
+  if agent and agent.type == "subagent" and not agent.is_advisor then
     check(
       ("registry.get_task_subagent_names() contains %q"):format(name),
       contains(registry.get_task_subagent_names(), name)
@@ -131,17 +128,20 @@ check(
   "enum=" .. vim.inspect(sorted_copy(task_enum))
 )
 for _, name in ipairs(user_agents) do
-  if registry.get(name) and registry.get(name).type == "subagent" then
+  local agent = registry.get(name)
+  if agent and agent.type == "subagent" and not agent.is_advisor then
     check(("task tool enum contains %q"):format(name), contains(task_enum, name))
   end
 end
 
 -- ============================================================================
--- 4. task tool description (roster) lists each subagent.
+-- 4. task tool description (roster) lists each non-advisor subagent
+--    (advisors appear in the consult enum, not the task roster).
 -- ============================================================================
 local task_desc = task.schema["function"].description
 for _, name in ipairs(user_agents) do
-  if registry.get(name) and registry.get(name).type == "subagent" then
+  local agent = registry.get(name)
+  if agent and agent.type == "subagent" and not agent.is_advisor then
     check(("task tool roster lists %q"):format(name), task_desc:find(name, 1, true) ~= nil)
   end
 end

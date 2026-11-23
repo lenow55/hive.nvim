@@ -13,6 +13,7 @@ Author: bassamsdata | github.com/bassamsdata/hive.nvim
 -- ---
 -- name: explorer
 -- type: subagent
+-- is_advisor: true  (optional - marks the agent as an advisor (used by the consult tool))
 -- description: Fast codebase exploration
 -- tools:
 --   - read_file
@@ -42,6 +43,7 @@ local uv = vim.uv
 ---@class Hive.MarkdownAgent
 ---@field name string
 ---@field type? Hive.AgentType
+---@field is_advisor? boolean
 ---@field description? string
 ---@field tools? string[]
 ---@field permissions? Hive.AgentPermissions
@@ -131,6 +133,7 @@ function M.parse_file(path)
   local agent = {
     name = frontmatter.name,
     type = frontmatter.type or "agent",
+    is_advisor = frontmatter.is_advisor == true,
     description = frontmatter.description,
     tools = frontmatter.tools,
     permissions = frontmatter.permissions,

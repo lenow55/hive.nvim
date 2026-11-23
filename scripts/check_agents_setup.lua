@@ -1,5 +1,6 @@
 -- Headless verification: markdown-defined subagents reach the task tool,
--- and the USER config shape works (built-in subagents/advisors disabled,
+-- and the USER config shape works (built-in subagents disabled, advisors
+-- provided as user-owned markdown agents via is_advisor frontmatter,
 -- CC-duplicate tools removed from built-in agents, configurable task fallback).
 -- Run: nvim --headless --noplugin -u scripts/minimal_init.lua \
 --        -c "luafile scripts/check_agents_setup.lua"
@@ -94,13 +95,17 @@ end
 
 require("hive").setup({
   adapters = { enabled = false },
-  -- Simulate the USER config: built-in subagents/advisors are disabled
-  -- (covered by the user's markdown agents) and the task fallback points
-  -- at the "generic" markdown agent instead of the disabled "explorer".
+  -- Simulate the USER config: built-in subagents are disabled (covered by
+  -- the user's markdown agents); the built-in advisor subagents are NOT
+  -- disabled — the user's markdown advisors (sage/security/performance)
+  -- merge over them, keeping is_advisor + the user's frontmatter
+  -- (is_advisor, tools without run_command, descriptions). The task
+  -- fallback points at the "generic" markdown agent instead of the
+  -- disabled "explorer".
   agents = {
     load_default_agents = true,
     load_cwd_agents = false,
-    disabled = { "explorer", "general", "analyzer", "sage", "reviewer", "security", "performance" },
+    disabled = { "explorer", "general", "analyzer", "reviewer" },
     default_task_subagent = "generic",
   },
   tools = { enabled = false },
@@ -136,8 +141,25 @@ check(
   "task enum is exactly the 6 user markdown agents (no built-in subagents)"
 )
 
--- 2. Advisors are all disabled (consult would have an empty enum).
-check(vim.deep_equal(registry.get_advisor_names(), {}), "get_advisor_names() is empty (advisors disabled)")
+-- 2. Advisors are EXACTLY the 3 user-owned markdown agents (built-in
+-- advisor prompts ported to ~/.config/nvim/codecompanion/agents/).
+local advisor_names = registry.get_advisor_names()
+table.sort(advisor_names)
+check(
+  vim.deep_equal(advisor_names, { "performance", "sage", "security" }),
+  "get_advisor_names() is exactly the 3 user markdown advisors (sorted)"
+)
+check(
+  registry.agents.sage and registry.agents.sage.is_advisor == true,
+  "sage is_advisor flag parsed from markdown frontmatter"
+)
+local sage_tools = registry.agents.sage and registry.agents.sage.tools
+check(
+  type(sage_tools) == "table"
+    and vim.tbl_contains(sage_tools, "read_file")
+    and not vim.tbl_contains(sage_tools, "run_command"),
+  "sage tools contain read_file and NOT run_command (read-only consultant)"
+)
 
 -- 3. Task fallback: missing/invalid subagent_type resolves to the
 -- configured default_task_subagent ("generic"), not the disabled "explorer".
