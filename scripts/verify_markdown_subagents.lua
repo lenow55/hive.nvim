@@ -82,7 +82,9 @@ local function list_md_agents(dir)
     if not name then break end
     if (ftype == "file" or ftype == "link") and name:match("%.md$") then
       local stem = vim.fn.fnamemodify(name, ":t:r")
-      if stem ~= "README" then table.insert(names, stem) end
+      if stem ~= "README" then
+        table.insert(names, stem)
+      end
     end
   end
   table.sort(names)
@@ -90,7 +92,9 @@ local function list_md_agents(dir)
 end
 
 local user_agents = list_md_agents(agents_dir)
-if #user_agents == 0 then print("SKIP: no markdown agents in " .. agents_dir .. " (checks 1-4b, 5b, 7 skipped)") end
+if #user_agents == 0 then
+  print("SKIP: no markdown agents in " .. agents_dir .. " (checks 1-4b, 5b, 7 skipped)")
+end
 
 -- ============================================================================
 -- 1. Every markdown agent is registered in the agents module.
