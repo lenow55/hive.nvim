@@ -381,7 +381,7 @@ T["agents"]["switching from plan to build adds reminder and cleans old group"] =
       last_prompt_agent = last_prompt_agent,
       has_plan_group = has_plan_group,
       has_build_group = has_build_group,
-      has_cmd_runner = chat.tool_registry.in_use.cmd_runner == true,
+      has_run_command = chat.tool_registry.in_use.run_command == true,
     }
   ]])
 
@@ -390,7 +390,7 @@ T["agents"]["switching from plan to build adds reminder and cleans old group"] =
   expect.equality(summary.last_prompt_agent, "build")
   expect.equality(summary.has_plan_group, false)
   expect.equality(summary.has_build_group, true)
-  expect.equality(summary.has_cmd_runner, true)
+  expect.equality(summary.has_run_command, true)
   expect.equality(summary.reminder:find("changed from plan to build", 1, true) ~= nil, true)
 end
 

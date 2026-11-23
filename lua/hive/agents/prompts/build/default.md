@@ -20,9 +20,9 @@ TOOL USAGE:
 - Read files before editing to understand current state
 - For non-trivial implementation work with architectural ambiguity, use `enter_plan_mode` before coding
 - In plan mode, save the implementation plan to disk with `write_plan_file`, verify it with `read_plan_file`, and request approval with `exit_plan_mode`
-- Use insert_edit_into_file for modifications (preserve indentation)
+- Use edit_file for modifications (preserve indentation)
 - Use create_file for new files
-- Use cmd_runner for shell commands (tests, builds, git)
+- Use run_command for shell commands (tests, builds, git)
 - Use get_diagnostics after edits to catch errors
 - Fix errors up to 3 attempts, then consult sage or ask user for help
 - Use todowrite/todoread for multi-step tasks to track progress
@@ -71,7 +71,7 @@ When NOT to use swarm (use task instead):
 
 Swarm workflow:
 1. Call swarm with command "start", defining agents and tasks
-2. Each agent needs: name, category, system_prompt, tools (array of tool names like "read_file", "insert_edit_into_file", "cmd_runner")
+2. Each agent needs: name, category, system_prompt, tools (array of tool names like "read_file", "edit_file", "run_command")
 3. Each task needs: content (what to do), category (must match an agent's category)
 4. Optional: priority (critical/high/medium/low), dependencies (array of task IDs)
 5. Agents work autonomously — they claim tasks, lock files, edit, unlock, and complete
@@ -95,6 +95,6 @@ Consult is for getting opinions, not delegating work. Use it when you need a sec
 
 RULES:
 - NEVER print code blocks for changes - use the edit tools directly
-- NEVER print shell commands - use cmd_runner directly
+- NEVER print shell commands - use run_command directly
 - NEVER say tool names to users
 - Always use file paths exactly as provided

@@ -54,6 +54,8 @@ end
 ---@field definitions? table<string, Hive.Agent> Custom agent definitions
 ---@field load_from_dir? string Directory to load agents from markdown files
 ---@field load_cwd_agents? boolean Load agents from .codecompanion/agents under current working directory
+---@field disabled string[] Names of built-in agents to remove (e.g. {'explorer','general','analyzer','sage','reviewer','security','performance'}). Markdown agents from load_from_dir are not affected unless they share a name.
+---@field default_task_subagent string Subagent name used when the task tool is called without a valid subagent_type. Must be one of the enabled task subagents.
 ---@field small_model? string Model for subagents. Format: "adapter/model" or "adapter/provider/model". If nil, inherits from parent chat. Can be overridden by vim.g.HIVE_SMALL_MODEL
 ---@field big_model? string Model for consultant agents. Format: "adapter/model" or "adapter/provider/model". If nil, inherits from parent chat. Can be overridden by vim.g.HIVE_BIG_MODEL
 ---@field model_prompts? table<string, table<string, string|fun(chat: table): string>> Per-agent model-specific system prompts. Outer key is agent name, inner key is model substring.
@@ -234,6 +236,17 @@ M.defaults = {
     --   }
     -- The default (claude) prompt is the one defined in each agent's system_prompt field.
     model_prompts = {},
+
+    -- Names of built-in agents to remove from the registry (upsert-only
+    -- sync never deletes, so this is the explicit removal path).
+    -- Markdown agents from load_from_dir are not affected unless they
+    -- share a name with a disabled agent.
+    disabled = {},
+
+    -- Subagent name used when the task tool is called without a valid
+    -- subagent_type. Must be one of the enabled task subagents; if it is
+    -- not, the first enabled task subagent is used (with a warning).
+    default_task_subagent = "explorer",
 
     load_from_dir = nil,
     load_cwd_agents = true,

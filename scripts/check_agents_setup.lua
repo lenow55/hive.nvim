@@ -1,4 +1,6 @@
--- Headless verification: markdown-defined subagents reach the task tool.
+-- Headless verification: markdown-defined subagents reach the task tool,
+-- and the USER config shape works (built-in subagents/advisors disabled,
+-- CC-duplicate tools removed from built-in agents, configurable task fallback).
 -- Run: nvim --headless --noplugin -u scripts/minimal_init.lua \
 --        -c "luafile scripts/check_agents_setup.lua"
 -- Stubs minimal CodeCompanion modules, drives the real hive setup path
@@ -92,7 +94,15 @@ end
 
 require("hive").setup({
   adapters = { enabled = false },
-  agents = { load_default_agents = true, load_cwd_agents = false },
+  -- Simulate the USER config: built-in subagents/advisors are disabled
+  -- (covered by the user's markdown agents) and the task fallback points
+  -- at the "generic" markdown agent instead of the disabled "explorer".
+  agents = {
+    load_default_agents = true,
+    load_cwd_agents = false,
+    disabled = { "explorer", "general", "analyzer", "sage", "reviewer", "security", "performance" },
+    default_task_subagent = "generic",
+  },
   tools = { enabled = false },
   sessions = { enabled = false },
   twinchat = { enabled = false },
@@ -117,29 +127,50 @@ local function check(cond, msg)
   end
 end
 
--- 1. Markdown agents reach the task tool enum (the core bug fix).
+-- 1. Task enum is EXACTLY the 6 user markdown agents (the user config
+-- disables the built-in explorer/general/analyzer subagents).
 local names = registry.get_task_subagent_names()
-for _, expected in ipairs({
-  "generic",
-  "implementer",
-  "task_reviewer",
-  "re_reviewer",
-  "code_reviewer",
-  "web_researcher",
-  "explorer",
-  "general",
-  "analyzer",
-}) do
-  check(vim.tbl_contains(names, expected), "task enum contains " .. expected)
-end
+table.sort(names)
+check(
+  vim.deep_equal(names, { "code_reviewer", "generic", "implementer", "re_reviewer", "task_reviewer", "web_researcher" }),
+  "task enum is exactly the 6 user markdown agents (no built-in subagents)"
+)
 
--- 2. Roster text export exists and mentions the custom agents.
+-- 2. Advisors are all disabled (consult would have an empty enum).
+check(vim.deep_equal(registry.get_advisor_names(), {}), "get_advisor_names() is empty (advisors disabled)")
+
+-- 3. Task fallback: missing/invalid subagent_type resolves to the
+-- configured default_task_subagent ("generic"), not the disabled "explorer".
+local task_tool = require("hive.tools.task")
+check(type(task_tool._resolve_default) == "function", "task._resolve_default test hook is exported")
+check(
+  task_tool._resolve_default ~= nil and task_tool._resolve_default() == "generic",
+  "task fallback resolves to 'generic'"
+)
+
+-- 4. Built-in agents point at CC builtin tool names: the build agent has
+-- run_command/edit_file and NOT the hive cmd_runner/insert_edit_into_file
+-- duplicates (the user disables hive's own versions, so the names must
+-- resolve to the CC builtins).
+local build_tools = registry.agents.build and registry.agents.build.tools
+check(
+  build_tools and vim.tbl_contains(build_tools, "run_command") and not vim.tbl_contains(build_tools, "cmd_runner"),
+  "build agent tools contain run_command, not cmd_runner"
+)
+check(
+  build_tools
+    and vim.tbl_contains(build_tools, "edit_file")
+    and not vim.tbl_contains(build_tools, "insert_edit_into_file"),
+  "build agent tools contain edit_file, not insert_edit_into_file"
+)
+
+-- 5. Roster text export exists and mentions the custom agents.
 check(type(agents.build_subagent_roster_text) == "function", "agents.build_subagent_roster_text is exported")
 local roster_text = agents.build_subagent_roster_text and agents.build_subagent_roster_text() or ""
 check(roster_text:find("implementer") ~= nil, "roster text mentions implementer")
 check(roster_text:find("web_researcher") ~= nil, "roster text mentions web_researcher")
 
--- 3. Frontmatter parsing sanity.
+-- 6. Frontmatter parsing sanity.
 local generic = registry.agents.generic
 check(type(generic) == "table", "generic agent loaded from markdown")
 check(generic and generic.tools == "inherit", "generic tools:inherit preserved as 'inherit' string (resolved at spawn)")
@@ -158,6 +189,31 @@ check(
 check(
   impl and type(impl.system_prompt) == "string" and impl.system_prompt:find("SP adaptation") ~= nil,
   "implementer system_prompt contains the [SP adaptation] section"
+)
+-- The [SP adaptation] lines must point at the agentskills `activate_skill`
+-- tool (superpowers skills load via agentskills, not hive's `skill`).
+-- NOTE: implementer's [SP] line intentionally keeps a second "load it with
+-- the `skill` tool" sentence (hive's own skill tool for other skills), so
+-- the "via the" pattern is checked line-by-line, not over the whole prompt.
+local sp_line_agents = { "implementer", "task_reviewer", "re_reviewer", "code_reviewer" }
+for _, sp_name in ipairs(sp_line_agents) do
+  local sp_agent = registry.agents[sp_name]
+  local sp_line = sp_agent
+    and sp_agent.system_prompt
+    and sp_agent.system_prompt:match("([^\n]*%[SP adaptation%][^\n]*)")
+  check(
+    sp_line
+      and sp_line:find("via the `activate_skill` tool", 1, true) ~= nil
+      and sp_line:find("via the `skill` tool", 1, true) == nil,
+    sp_name .. " [SP] line points at activate_skill, not the skill tool"
+  )
+end
+local generic_sp = registry.agents.generic and registry.agents.generic.system_prompt
+check(
+  generic_sp
+    and generic_sp:find("load it first with the `activate_skill` tool", 1, true) ~= nil
+    and generic_sp:find("load it first with the `skill` tool", 1, true) == nil,
+  "generic [SP] line points at activate_skill, not the skill tool"
 )
 local task_reviewer = registry.agents.task_reviewer
 check(
@@ -178,9 +234,8 @@ check(
   "web_researcher tools include tavily and skill"
 )
 
--- 4. Task tool schema: enum contains the custom agents and the description
+-- 7. Task tool schema: enum contains the custom agents and the description
 -- carries the live roster (no hardcoded-only explorer/general/analyzer).
-local task_tool = require("hive.tools.task")
 local st = task_tool.schema["function"].parameters.properties.tasks.items.properties.subagent_type
 check(type(st.enum) == "table" and vim.tbl_contains(st.enum, "implementer"), "task schema enum contains implementer")
 check(

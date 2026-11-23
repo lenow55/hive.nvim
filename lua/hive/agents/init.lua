@@ -61,6 +61,16 @@ function M.setup(config)
     end
   end
 
+  -- Remove agents listed in `disabled` (built-in subagents/advisors whose
+  -- roles are covered by user-defined markdown agents). Markdown agents are
+  -- not affected unless they share a name with a disabled agent.
+  if M._config.disabled then
+    for _, name in ipairs(M._config.disabled) do
+      M._agents[name] = nil
+      registry.deregister(name)
+    end
+  end
+
   -- Sync the merged agent table into the registry so tools that resolve
   -- subagents through the registry (task, consult) can see markdown agents.
   registry.sync(M._agents)
@@ -1095,7 +1105,7 @@ function M.build_subagent_roster_text()
   local registry = require("hive.agents.registry")
 
   local parts = { "AVAILABLE SUBAGENTS (delegate via the task tool):" }
-  local roster = registry.subagent_roster({ advisor = false, swarm = false })
+  local roster = registry.subagent_roster({ advisor = false, swarm = false, team = false })
   if roster ~= "" then table.insert(parts, roster) end
 
   local advisor_lines = {}

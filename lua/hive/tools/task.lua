@@ -21,7 +21,11 @@ local fmt = string.format
 -- Task-Specific Icons
 -- ============================================================================
 
-local DEFAULT_SUBAGENT_TYPE = "explorer"
+-- The default subagent used when the task tool is called without a valid
+-- subagent_type is resolved at call time (see resolve_default_subagent_type
+-- below), so a configured `agents.default_task_subagent` (or users who
+-- disable the built-in "explorer") cannot leave the fallback pointing at a
+-- nonexistent agent.
 
 local ICONS = {
   explorer = "",
@@ -119,6 +123,25 @@ local function get_agent_icon(agent_name)
   return ICONS[agent_name] or ICONS.default
 end
 
+---Resolve the default subagent type at call time from
+---`agents.default_task_subagent` config. Falls back to the first enabled
+---task subagent (with a warning) when the configured name does not exist,
+---so users who disable the built-in "explorer" don't get a fallback that
+---points at a nonexistent agent.
+---@return string
+local function resolve_default_subagent_type()
+  local registry = require("hive.agents.registry")
+  local hive_config = require("hive.config")
+  local preferred = (hive_config.get().agents and hive_config.get().agents.default_task_subagent) or "explorer"
+  local names = registry.get_task_subagent_names()
+  if vim.tbl_contains(names, preferred) then return preferred end
+  if #names > 0 then
+    log:warn("[Task] default_task_subagent '%s' not found; falling back to '%s'", preferred, names[1])
+    return names[1]
+  end
+  return preferred
+end
+
 ---@param subagent_type any
 ---@return string
 local function normalize_subagent_type(subagent_type)
@@ -130,12 +153,9 @@ local function normalize_subagent_type(subagent_type)
     return subagent_type
   end
 
-  log:warn(
-    "[Task] Invalid or missing subagent_type '%s'; defaulting to '%s'",
-    tostring(subagent_type),
-    DEFAULT_SUBAGENT_TYPE
-  )
-  return DEFAULT_SUBAGENT_TYPE
+  local default_type = resolve_default_subagent_type()
+  log:warn("[Task] Invalid or missing subagent_type '%s'; defaulting to '%s'", tostring(subagent_type), default_type)
+  return default_type
 end
 
 ---@param tasks table[]|nil
@@ -780,7 +800,7 @@ end
 ---@return string
 local function build_task_description()
   local registry = require("hive.agents.registry")
-  local roster = registry.subagent_roster({ advisor = false, swarm = false })
+  local roster = registry.subagent_roster({ advisor = false, swarm = false, team = false })
 
   local lines = {
     "Delegate one or more tasks to specialized subagents. Each subagent runs in its own context with focused tools and returns results when complete.",
@@ -820,6 +840,8 @@ end
 ---@class CodeCompanion.Tool.Task
 return {
   name = "task",
+  -- Test hook: resolve the configured default subagent type at call time.
+  _resolve_default = resolve_default_subagent_type,
   cmds = {
     ---Execute the task tool (async pattern - does not return immediately)
     ---@param tools table
@@ -860,8 +882,8 @@ return {
               properties = {
                 subagent_type = {
                   type = "string",
-                  description = "Which subagent to use - see the full roster in the tool description. Defaults to 'explorer' if omitted or invalid.",
-                  default = DEFAULT_SUBAGENT_TYPE,
+                  description = "Which subagent to use - see the full roster in the tool description. Defaults to agents.default_task_subagent ('explorer') if omitted or invalid.",
+                  default = resolve_default_subagent_type(),
                   enum = require("hive.agents.registry").get_task_subagent_names(),
                 },
                 description = {

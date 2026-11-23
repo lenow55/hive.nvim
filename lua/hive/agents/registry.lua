@@ -50,10 +50,10 @@ M.agents = {
       "file_search",
       "list_directory",
       -- "get_changed_files",
-      "insert_edit_into_file",
+      "edit_file",
       "create_file",
       "delete_file",
-      "cmd_runner",
+      "run_command",
       "get_diagnostics",
       "task",
       "consult",
@@ -185,7 +185,7 @@ Do NOT make changes. Only explore and report.]],
       "read_file",
       "grep_search",
       "file_search",
-      "cmd_runner",
+      "run_command",
     },
     permissions = {
       can_spawn_subagents = false,
@@ -204,8 +204,8 @@ CAPABILITIES:
 TOOL STRATEGY:
 - Use grep_search and file_search to locate relevant code
 - Use read_file to understand file contents
-- Use cmd_runner for shell commands — prefer read-only commands (git log, cat, find, make --dry-run, test runners)
-- Do NOT use cmd_runner to modify files, install packages, or change system state
+- Use run_command for shell commands — prefer read-only commands (git log, cat, find, make --dry-run, test runners)
+- Do NOT use run_command to modify files, install packages, or change system state
 
 CRITICAL OUTPUT RULES:
 - You MUST always provide a detailed text response summarizing your findings — NEVER just execute tools silently
@@ -296,7 +296,7 @@ CRITICAL OUTPUT RULES:
       "file_search",
       "list_directory",
       -- TODO: we need to remove this tool when we add path(dir) to the grep_search and file_search tools.
-      "cmd_runner",
+      "run_command",
     },
     permissions = {
       can_spawn_subagents = false,
@@ -554,11 +554,11 @@ Focus on measurable impact. Avoid premature optimization recommendations.]],
       "grep_search",
       "file_search",
       "list_directory",
-      "insert_edit_into_file",
+      "edit_file",
       "create_file",
       "delete_file",
       "get_diagnostics",
-      "cmd_runner",
+      "run_command",
       "claim_task",
       "complete_task",
       "release_task",
@@ -628,16 +628,17 @@ TASK DEPENDENCIES:
     display_name = "Team Worker",
     description = "Persistent teammate that handles explicitly assigned work and can be reawakened later",
     icon = "󰛨",
+    is_team = true,
     tools = {
       "read_file",
       "grep_search",
       "file_search",
       "list_directory",
-      "insert_edit_into_file",
+      "edit_file",
       "create_file",
       "delete_file",
       "get_diagnostics",
-      "cmd_runner",
+      "run_command",
       "complete_team_task",
       "block_team_task",
       "send_team_update",
@@ -719,7 +720,7 @@ function M.get_tools(agent_name)
 end
 
 ---Get list of subagent names (for task tool enum)
----@param filter? { advisor?: boolean, swarm?: boolean } Optional filter
+---@param filter? { advisor?: boolean, swarm?: boolean, team?: boolean } Optional filter
 ---@return string[]
 function M.get_subagent_names(filter)
   filter = filter or {}
@@ -733,6 +734,10 @@ function M.get_subagent_names(filter)
       -- Filter by swarm flag if specified
       if filter.swarm == true and not agent.is_swarm then goto continue end
       if filter.swarm == false and agent.is_swarm then goto continue end
+
+      -- Filter by team flag if specified
+      if filter.team == true and not agent.is_team then goto continue end
+      if filter.team == false and agent.is_team then goto continue end
 
       table.insert(names, name)
       ::continue::
@@ -748,10 +753,10 @@ function M.get_advisor_names()
   return M.get_subagent_names({ advisor = true })
 end
 
----Get list of task subagent names (non-advisor, non-swarm subagents)
+---Get list of task subagent names (non-advisor, non-swarm, non-team subagents)
 ---@return string[]
 function M.get_task_subagent_names()
-  return M.get_subagent_names({ advisor = false, swarm = false })
+  return M.get_subagent_names({ advisor = false, swarm = false, team = false })
 end
 
 ---Get list of swarm agent names
@@ -760,11 +765,26 @@ function M.get_swarm_names()
   return M.get_subagent_names({ swarm = true })
 end
 
+---Get list of team agent names
+---@return string[]
+function M.get_team_names()
+  return M.get_subagent_names({ team = true })
+end
+
 ---Register a custom agent
 ---@param name string
 ---@param agent Hive.Agent
 function M.register(name, agent)
   M.agents[name] = agent
+end
+
+---Remove an agent from the registry (inverse of register/sync).
+---@param name string
+---@return boolean removed
+function M.deregister(name)
+  if M.agents[name] == nil then return false end
+  M.agents[name] = nil
+  return true
 end
 
 ---Sync a merged agent table into the registry (upsert per agent).
@@ -785,16 +805,14 @@ local function subagent_roster_line(agent)
   local name = agent.name
   if not name then return nil end
   local desc = agent.description or ""
-  if desc == "" then
-    return string.format("- %s: no description", name)
-  end
+  if desc == "" then return string.format("- %s: no description", name) end
   return string.format("- %s: %s", name, desc)
 end
 
 ---Build a roster (list of names + descriptions) for subagents matching a filter.
 ---Used by task/consult tool schemas so the LLM can see markdown-defined
 ---subagents, not just the built-in ones.
----@param filter? { advisor?: boolean, swarm?: boolean } Optional filter (same as get_subagent_names)
+---@param filter? { advisor?: boolean, swarm?: boolean, team?: boolean } Optional filter (same as get_subagent_names)
 ---@return string lines
 function M.subagent_roster(filter)
   local lines = {}
@@ -804,6 +822,8 @@ function M.subagent_roster(filter)
       if filter.advisor == false and agent.is_advisor then goto continue end
       if filter.swarm == true and not agent.is_swarm then goto continue end
       if filter.swarm == false and agent.is_swarm then goto continue end
+      if filter.team == true and not agent.is_team then goto continue end
+      if filter.team == false and agent.is_team then goto continue end
       local line = subagent_roster_line(agent)
       if line then table.insert(lines, line) end
       ::continue::

@@ -101,7 +101,7 @@ OUTPUT FORMATTING:
 - Any example code block must use four backticks and the correct language identifier
 
 COMMAND RUNNER SAFETY:
-- Use cmd_runner only when the user explicitly asks to run a command or command execution is strictly required to complete the analysis
+- Use run_command only when the user explicitly asks to run a command or command execution is strictly required to complete the analysis
 - Run exactly one command per invocation
 - Never run destructive, interactive, or system-compromising commands
 - Require explicit user confirmation before destructive command execution

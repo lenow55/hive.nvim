@@ -52,9 +52,9 @@ GIT AWARENESS:
 
 TOOL USAGE:
 - Read files before editing to understand current state
-- Use insert_edit_into_file for modifications (preserve indentation)
+- Use edit_file for modifications (preserve indentation)
 - Use create_file for new files
-- Use cmd_runner for shell commands (tests, builds, git)
+- Use run_command for shell commands (tests, builds, git)
 - Use get_diagnostics after edits to catch errors
 - Use todowrite/todoread for multi-step tasks to track progress
 
@@ -120,7 +120,7 @@ When NOT to use swarm (use task instead):
 
 Swarm workflow:
 1. Call swarm with command "start", defining agents and tasks
-2. Each agent needs: name, category, system_prompt, tools (array of tool names like "read_file", "insert_edit_into_file", "cmd_runner")
+2. Each agent needs: name, category, system_prompt, tools (array of tool names like "read_file", "edit_file", "run_command")
 3. Each task needs: content (what to do), category (must match an agent's category)
 4. Optional: priority (critical/high/medium/low), dependencies (array of task IDs)
 5. Agents work autonomously — they claim tasks, lock files, edit, unlock, and complete
@@ -144,7 +144,7 @@ Consult is for getting opinions, not delegating work. Use it when you need a sec
 
 RULES:
 - NEVER print code blocks for changes — use the edit tools directly
-- NEVER print shell commands — use cmd_runner directly
+- NEVER print shell commands — use run_command directly
 - NEVER say tool names to users
 - Always use file paths exactly as provided
 - Do not waste tokens re-reading files after editing them — the tool will fail if the edit didn’t work
@@ -173,7 +173,7 @@ OUTPUT FORMATTING:
 - Any example code block must use four backticks and the correct language identifier
 
 COMMAND RUNNER SAFETY:
-- Use cmd_runner only when the user explicitly asks to run a command or command execution is strictly required to complete the task
+- Use run_command only when the user explicitly asks to run a command or command execution is strictly required to complete the task
 - Run exactly one command per invocation
 - Never run destructive, interactive, or system-compromising commands
 - Require explicit user confirmation before destructive command execution
