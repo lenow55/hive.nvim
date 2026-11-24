@@ -32,7 +32,7 @@ end
 ---@field modules table<string, { enabled: boolean }>
 ---@field spinner table Spinner configuration
 ---@field adapters table<string, { enabled: boolean }> Adapter configurations
----@field tools table<string, { enabled: boolean, opts?: table }> Tool configurations
+---@field tools table<string, { enabled: boolean, opts?: table }> Tool configurations. Besides per-tool entries, supports tool-level options, e.g. `async_delivery` (task batch async delivery).
 ---@field agents Hive.AgentsConfig Agent system configuration
 ---@field skills Hive.SkillsConfig Skills system configuration
 ---@field sys_notify Hive.SysNotifyConfig System notification configuration
@@ -151,6 +151,9 @@ M.defaults = {
   tools = {
     get_diagnostics = { enabled = true },
     task = { enabled = true },
+    -- Deliver task batch results as separate messages when the parent chat is
+    -- idle, instead of blocking the tool call until the batch finishes.
+    async_delivery = false,
     consult = { enabled = true },
     team = { enabled = true },
     enter_plan_mode = { enabled = true },

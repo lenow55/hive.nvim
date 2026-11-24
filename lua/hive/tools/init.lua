@@ -133,7 +133,9 @@ function M.register(tools_config)
   local tools = {}
 
   for name, config in pairs(tools_config) do
-    if config.enabled ~= false and M.tools[name] then
+    -- tools_config may carry tool-level options (e.g. `async_delivery`),
+    -- which are booleans rather than per-tool tables.
+    if type(config) == "table" and config.enabled ~= false and M.tools[name] then
       local tool_def = M.get(name)
       if tool_def then
         local callback = function()

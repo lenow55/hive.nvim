@@ -82,7 +82,9 @@ function M._register_tools()
   if not chat_tools then return end
 
   for name, config in pairs(tools_config) do
-    if config.enabled ~= false and tools_module.tools[name] then
+    -- tools_config may carry tool-level options (e.g. `async_delivery`),
+    -- which are booleans rather than per-tool tables.
+    if type(config) == "table" and config.enabled ~= false and tools_module.tools[name] then
       local tool_def = tools_module.get(name)
       if tool_def then
         local tool_name = name

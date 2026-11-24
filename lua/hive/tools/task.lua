@@ -57,6 +57,8 @@ local normalize_tasks
 ---@field callback function Final callback when all complete
 ---@field start_time number Start time in hrtime nanoseconds
 ---@field ns_id number Namespace ID for extmarks
+---@field batch_id string Unique id for this batch (async delivery re-keying + delivery tag)
+---@field _async_delivery boolean? Deliver the result via the delivery queue instead of the blocking callback
 local TaskBatch = {}
 TaskBatch.__index = TaskBatch
 
@@ -73,11 +75,16 @@ TaskBatch.__index = TaskBatch
 ---@field timeout_timer uv.uv_timer_t|nil Idle timeout timer for this child
 ---@field completed boolean Whether this child has completed
 
----@type table<number, TaskBatch>
+---@type table<string, TaskBatch>
 local _active_batches = {}
 
+-- Monotonic counter so batch ids are unique even when two batches are created
+-- within the same nanosecond (tostring(vim.uv.hrtime()) alone can collide, and
+-- can render in scientific notation for large values).
+local _batch_counter = 0
+
 ---Create a new TaskBatch instance
----@param args { tasks: table[], parent_chat: table, callback: function }
+---@param args { tasks: table[], parent_chat: table, callback: function, async_delivery?: boolean }
 ---@return TaskBatch
 function TaskBatch.new(args)
   local self = setmetatable({}, TaskBatch)
@@ -93,23 +100,40 @@ function TaskBatch.new(args)
   self.child_states = {}
   self.child_augs = {}
   self.start_time = vim.uv.hrtime()
+  _batch_counter = _batch_counter + 1
+  self.batch_id = fmt("task_%d_%d", vim.uv.hrtime(), _batch_counter)
+  self._async_delivery = args.async_delivery == true
   self.ns_id = api.nvim_create_namespace("codecompanion_task_" .. tostring(args.parent_chat.bufnr))
 
-  _active_batches[args.parent_chat.bufnr] = self
+  -- Keyed by batch_id (not parent bufnr): async_delivery allows several
+  -- concurrent batches on the same parent chat.
+  _active_batches[self.batch_id] = self
 
   return self
 end
 
----Get active batch for a parent buffer
+---Get active batches for a parent buffer.
+---
+---The internal registry is keyed by batch_id (async_delivery allows several
+---concurrent batches per parent), so this scans for batches owned by
+---`parent_bufnr` — the compatible lookup that preserves the previous
+---bufnr-keyed behavior for the blocking mode (at most one batch per parent).
 ---@param parent_bufnr number
----@return TaskBatch|nil
+---@return TaskBatch[] active
 function TaskBatch.get_active(parent_bufnr)
-  return _active_batches[parent_bufnr]
+  local active = {}
+  for _, batch in pairs(_active_batches) do
+    if batch.parent_chat and batch.parent_chat.bufnr == parent_bufnr then table.insert(active, batch) end
+  end
+  table.sort(active, function(a, b)
+    return a.batch_id < b.batch_id
+  end)
+  return active
 end
 
 ---Remove batch from active batches
 function TaskBatch:cleanup()
-  _active_batches[self.parent_chat.bufnr] = nil
+  _active_batches[self.batch_id] = nil
 end
 
 -- ============================================================================
@@ -328,7 +352,7 @@ function TaskBatch:reset_child_timeout_timer(child_bufnr, task_index)
 
   child_state.timeout_timer = subagent.utils.create_timeout_timer({
     on_timeout = function()
-      if not _active_batches[batch.parent_chat.bufnr] then return end
+      if not _active_batches[batch.batch_id] then return end
 
       local hierarchy = require("hive.agents.hierarchy")
       local session = hierarchy.get_session(child_bufnr)
@@ -450,10 +474,22 @@ function TaskBatch:on_task_complete(child_bufnr, task_index, status, data, tool_
 
     self:cleanup()
 
-    self.callback({
-      status = error_count > 0 and "error" or "success",
-      data = consolidated_result,
-    })
+    if self._async_delivery then
+      -- Non-blocking mode: the orchestrator was already released at dispatch.
+      -- Deliver the consolidated result as a message on the parent's next
+      -- idle point instead of via the (already-consumed) callback.
+      require("hive.tools.subagent.delivery").request_delivery(
+        self.parent_chat,
+        self.batch_id,
+        consolidated_result,
+        error_count > 0
+      )
+    else
+      self.callback({
+        status = error_count > 0 and "error" or "success",
+        data = consolidated_result,
+      })
+    end
   end
 end
 
@@ -751,13 +787,38 @@ function TaskBatch:execute()
 
   self:start_timer()
 
+  local spawned = 0
   for i, task_def in ipairs(self.tasks) do
     local child_bufnr = self:spawn_subagent(task_def, i)
     if child_bufnr then
       self.child_bufnrs[i] = child_bufnr
+      spawned = spawned + 1
     else
       self.child_bufnrs[i] = -1
     end
+  end
+
+  if self._async_delivery then
+    -- Non-blocking dispatch: release the tool orchestrator immediately.
+    -- self.callback (the captured output_cb) is called exactly once here;
+    -- the real (consolidated) result is delivered later via the delivery
+    -- queue, from on_task_complete, on the parent's next idle point.
+    --
+    -- Note the zero-spawned edge: when every spawn fails, spawn_subagent has
+    -- already called on_task_complete synchronously (above), and the final
+    -- "pending <= 0" block delivered the consolidated spawn-failure error
+    -- through the same async path. We must NOT deliver again here (that would
+    -- double-deliver) — but we still must send the dispatch marker so the
+    -- orchestrator is released and the chat does not hang.
+    self.callback({
+      status = "success",
+      data = fmt(
+        "%d subagent(s) started in the background (batch=%s). Their results will be delivered as [task_result batch=%s] messages when this chat is idle.",
+        spawned,
+        self.batch_id,
+        self.batch_id
+      ),
+    })
   end
 end
 
@@ -769,7 +830,8 @@ end
 ---@param args { tasks: table[] } Array of task definitions
 ---@param parent_chat table
 ---@param callback function Called when all tasks complete
-local function execute_tasks(args, parent_chat, callback)
+---@param async_delivery? boolean Release the orchestrator at dispatch and deliver the result when the parent is idle
+local function execute_tasks(args, parent_chat, callback, async_delivery)
   local tasks = normalize_tasks(args.tasks)
 
   if not tasks or #tasks == 0 then
@@ -784,6 +846,7 @@ local function execute_tasks(args, parent_chat, callback)
     tasks = tasks,
     parent_chat = parent_chat,
     callback = callback,
+    async_delivery = async_delivery,
   })
 
   batch:execute()
@@ -861,7 +924,10 @@ return {
 
       log:debug("[Task] cmds called with %d task(s)", args.tasks and #args.tasks or 0)
 
-      execute_tasks(args, tools.chat, output_handler)
+      local hive_config = require("hive.config")
+      local async_delivery = (hive_config.get().tools and hive_config.get().tools.async_delivery) == true
+
+      execute_tasks(args, tools.chat, output_handler, async_delivery)
 
       return nil
     end),
