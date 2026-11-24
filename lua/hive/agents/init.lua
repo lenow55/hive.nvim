@@ -822,34 +822,64 @@ function M._add_agent_tools(chat, agent, agent_name, parent_chat)
   local has_new_api = chat.tool_registry.add_single_tool ~= nil
   local group_name = "agent_" .. agent_name
 
-  if tools_config.groups and tools_config.groups[group_name] then
+  -- Tool entries may be tool GROUP names (e.g. mcphub groups like "tavily")
+  -- which live in tools_config.groups, not as top-level tool entries. The
+  -- pre-registered `agent_<name>` group only resolves top-level tools, so
+  -- explicit groups must bypass it and be added group-by-group instead.
+  local has_explicit_groups = false
+  if tools_config.groups then
+    for _, t in ipairs(tool_names) do
+      if tools_config.groups[t] then
+        has_explicit_groups = true
+        break
+      end
+    end
+  end
+
+  if not has_explicit_groups and tools_config.groups[group_name] then
     if has_new_api then
       chat.tool_registry:add_group(group_name, { config = tools_config })
     else
       chat.tool_registry:add_group(group_name, tools_config)
     end
   else
+    local seen_groups = {}
     for _, tool_name in ipairs(tool_names) do
-      if chat.tool_registry.in_use[tool_name] then goto continue end
-
-      local tool_config = tools_config[tool_name]
-      if tool_config then
-        if has_new_api then
-          chat.tool_registry:add(tool_name, { config = tool_config, visible = false })
-        else
-          chat.tool_registry:add(tool_name, tool_config, { visible = false })
-        end
-      else
-        local hive_tool = M._get_tool(tool_name)
-        if hive_tool then
+      local group_cfg = tools_config.groups and tools_config.groups[tool_name]
+      if group_cfg then
+        -- Group name: resolve the group's members through the registry.
+        -- add_group does not record group names in in_use, so dedupe with a
+        -- local seen-set instead of the in_use check used for single tools.
+        if not seen_groups[tool_name] then
+          seen_groups[tool_name] = true
           if has_new_api then
-            chat.tool_registry:add(tool_name, { config = hive_tool, visible = false })
+            chat.tool_registry:add_group(tool_name, { config = tools_config })
           else
-            chat.tool_registry:add(tool_name, hive_tool, { visible = false })
+            chat.tool_registry:add_group(tool_name, tools_config)
           end
         end
+      else
+        if chat.tool_registry.in_use[tool_name] then goto continue end
+
+        local tool_config = tools_config[tool_name]
+        if tool_config then
+          if has_new_api then
+            chat.tool_registry:add(tool_name, { config = tool_config, visible = false })
+          else
+            chat.tool_registry:add(tool_name, tool_config, { visible = false })
+          end
+        else
+          local hive_tool = M._get_tool(tool_name)
+          if hive_tool then
+            if has_new_api then
+              chat.tool_registry:add(tool_name, { config = hive_tool, visible = false })
+            else
+              chat.tool_registry:add(tool_name, hive_tool, { visible = false })
+            end
+          end
+        end
+        ::continue::
       end
-      ::continue::
     end
 
     if chat.tool_registry.add_tool_system_prompt then chat.tool_registry:add_tool_system_prompt() end
