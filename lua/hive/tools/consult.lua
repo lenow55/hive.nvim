@@ -62,6 +62,7 @@ local SUSPICIOUS_FAST_MS = 2000
 ---@field timeout_timer uv.uv_timer_t|nil Idle timeout timer
 ---@field aug number|nil Autocommand group ID
 ---@field completed boolean Whether consultation has completed
+---@field _async_delivery boolean? True when this consultation uses non-blocking delivery
 ---@field advisor_info? { name: string, display_name: string, icon: string } Cached advisor display metadata
 ---@field agent_icons? string[] Cached icon list for highlight detection
 ---@field static_status_lines? string[] Cached static status lines (header + description)
@@ -337,7 +338,20 @@ function complete_consultation(state, status, result)
   _consultation_history[state.id] = state
   _active_consultations[state.parent_bufnr] = nil
 
-  if state.callback then state.callback({ status = status, data = consolidated }) end
+  if state._async_delivery then
+    -- Non-blocking mode: the orchestrator was already released at dispatch.
+    -- Deliver the consolidated result as a message on the parent's next
+    -- idle point instead of via the (already-consumed) callback.
+    require("hive.tools.subagent.delivery").request_delivery(
+      state.parent_chat,
+      state.id,
+      consolidated,
+      status ~= "success",
+      { tag_prefix = "[consult_result id=%s]" }
+    )
+  elseif state.callback then
+    state.callback({ status = status, data = consolidated })
+  end
 end
 
 -- ============================================================================
@@ -499,7 +513,8 @@ end
 ---@param args table Tool arguments
 ---@param parent_chat table Parent chat
 ---@param callback function Completion callback
-local function execute_consultation(args, parent_chat, callback)
+---@param async_delivery? boolean Release the orchestrator at dispatch and deliver the result when the parent is idle
+local function execute_consultation(args, parent_chat, callback, async_delivery)
   local registry = require("hive.agents.registry")
 
   local agent = registry.get(args.advisor_type)
@@ -541,6 +556,7 @@ local function execute_consultation(args, parent_chat, callback)
     advisor_info = info,
   }
   rebuild_status_cache(state)
+  state._async_delivery = async_delivery == true
 
   _active_consultations[parent_chat.bufnr] = state
 
@@ -590,6 +606,25 @@ local function execute_consultation(args, parent_chat, callback)
     total_tasks = 1,
   })
 
+  if state._async_delivery and state.callback then
+    -- Non-blocking dispatch: release the tool orchestrator immediately.
+    -- state.callback is called exactly once here; the final advice is
+    -- delivered later via the delivery queue, from complete_consultation,
+    -- on the parent's next idle point.
+    state.callback({
+      status = "success",
+      data = fmt(
+        "Consultation with %s started in the background (id=%s).\n"
+          .. "The advice will be delivered as a [consult_result id=%s] message when this chat is idle.\n"
+          .. "To ask a follow-up later, call consult with follow_up=true and consultation_id=%s.",
+        info.display_name,
+        state.id,
+        state.id,
+        state.id
+      ),
+    })
+  end
+
   log:debug("[Consult] Started consultation %s with %s advisor (bufnr %d)", state.id, args.advisor_type, child_bufnr)
 end
 
@@ -602,8 +637,28 @@ end
 ---@param consultation_id? string
 ---@return ConsultationState|nil
 local function get_resumable_consultation(parent_bufnr, consultation_id)
-  if consultation_id then return _consultation_history[consultation_id] end
+  if consultation_id then
+    local state = _consultation_history[consultation_id]
+    if state then return state end
+    -- In-progress consultations are not in the history yet (it is only
+    -- populated on completion). Check the active entry for this parent buffer
+    -- so a premature follow-up of an ASYNC consultation can be rejected with
+    -- a clear "still in progress" error. Blocking consultations are excluded
+    -- to keep the blocking behavior 1:1 as before (they resolve to nil here,
+    -- exactly as they did before this lookup fallback existed).
+    local active = _active_consultations[parent_bufnr]
+    if active and active.id == consultation_id and active._async_delivery == true then return active end
+    return nil
+  end
   return _active_consultations[parent_bufnr]
+end
+
+---Display name of the consultation's advisor (safe even if info is stale).
+---@param state ConsultationState
+---@return string
+local function info_display_name(state)
+  local info = get_advisor_info(state.advisor_type)
+  return info.display_name
 end
 
 ---Send a follow-up message to an existing consultation
@@ -617,6 +672,21 @@ local function send_followup(state, message, callback)
       data = "Consultation no longer available for follow-up",
     })
     return
+  end
+
+  if state._async_delivery == true then
+    -- The follow-up inherits non-blocking mode: release the orchestrator at
+    -- dispatch; the advice is delivered under the same consultation id.
+    callback({
+      status = "success",
+      data = fmt(
+        "Follow-up with %s started in the background (id=%s).\n"
+          .. "The advice will be delivered as a [consult_result id=%s] message when this chat is idle.",
+        info_display_name(state),
+        state.id,
+        state.id
+      ),
+    })
   end
 
   local ok, cc_config = pcall(require, "codecompanion.config")
@@ -709,6 +779,8 @@ return {
     ---@param opts table
     compat.cmds(function(tools, args, opts)
       local output_handler = opts.output_cb
+      local hive_config = require("hive.config")
+      local async_delivery = (hive_config.get().tools and hive_config.get().tools.async_delivery) == true
       if not tools or not tools.chat then
         log:error("[Consult] No chat context available")
         return {
@@ -720,6 +792,19 @@ return {
       if args.follow_up and args.consultation_id then
         local state = get_resumable_consultation(tools.chat.bufnr, args.consultation_id)
         if state and state.child_chat then
+          if state._async_delivery == true and state.status == "running" then
+            -- A follow-up would overwrite the live state's callback and the
+            -- in-flight completion; in async mode the completion goes through
+            -- the delivery queue, so the state must not be touched.
+            return {
+              status = "error",
+              data = fmt(
+                "Consultation %s is still in progress. Wait for the [consult_result id=%s] delivery, then send the follow-up.",
+                state.id,
+                state.id
+              ),
+            }
+          end
           log:debug("[Consult] Sending follow-up to consultation %s", args.consultation_id)
           send_followup(state, args.message or args.question, output_handler)
           return nil
@@ -733,7 +818,7 @@ return {
 
       log:debug("[Consult] Consulting %s advisor", args.advisor_type)
 
-      execute_consultation(args, tools.chat, output_handler)
+      execute_consultation(args, tools.chat, output_handler, async_delivery)
 
       return nil
     end),

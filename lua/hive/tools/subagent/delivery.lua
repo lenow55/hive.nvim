@@ -17,7 +17,7 @@ Author: bassamsdata | github.com/bassamsdata/hive.nvim
 --
 -- The module is generic on purpose: it takes a chat object, a string id, a
 -- result string and an is_error flag. For the task tool the id is a batch_id;
--- for consult it will be a consult id. Nothing here is task-specific.
+-- for consult it is a consultation id. Nothing here is task-specific.
 
 local api = vim.api
 local log = require("codecompanion.utils.log")
@@ -58,7 +58,7 @@ local function deliver_next(chat)
   table.remove(queue, 1)
   if not next(queue) then pending_results[chat] = nil end
 
-  local tag = string.format("[task_result batch=%s]", item.id)
+  local tag = string.format(item.tag_prefix or "[task_result batch=%s]", item.id)
   if item.is_error then tag = tag .. " [ERROR]" end
   chat:add_buf_message({
     role = config.constants.USER_ROLE,
@@ -79,7 +79,8 @@ end
 ---@param id string Identifier embedded in the delivery tag (e.g. a batch id)
 ---@param result string Consolidated result text
 ---@param is_error boolean|nil Whether the result represents a failure
-function M.request_delivery(chat, id, result, is_error)
+---@param opts? { tag_prefix?: string } Optional tag pattern; receives the id. Defaults to "[task_result batch=%s]" (task behavior).
+function M.request_delivery(chat, id, result, is_error, opts)
   if not chat or not chat.bufnr or not api.nvim_buf_is_valid(chat.bufnr) then
     log:warn("Parent chat buffer is gone, dropping subagent result for %s", id)
     return
@@ -94,6 +95,7 @@ function M.request_delivery(chat, id, result, is_error)
     id = id,
     result = result,
     is_error = is_error,
+    tag_prefix = opts and opts.tag_prefix,
   })
 
   -- Deliver on the parent chat's next idle point. The event fires when a chat
