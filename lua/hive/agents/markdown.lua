@@ -29,6 +29,9 @@ Author: bassamsdata | github.com/bassamsdata/hive.nvim
 --   hidden: true
 --   auto_submit_errors: false
 --   auto_submit_success: true
+-- hooks:  (optional - maps CodeCompanion chat callback events to Lua module paths;
+--   each module must return a function receiving the chat)
+--   on_created: hive.agents.hooks.example
 -- ---
 --
 -- # System Prompt
@@ -49,6 +52,7 @@ local uv = vim.uv
 ---@field permissions? Hive.AgentPermissions
 ---@field system_prompt? string
 ---@field opts? Hive.AgentOpts
+---@field hooks? table<string, string> Chat callback event names mapped to Lua module paths
 
 ---Check if a path is a directory
 ---@param path string
@@ -138,6 +142,7 @@ function M.parse_file(path)
     tools = frontmatter.tools,
     permissions = frontmatter.permissions,
     opts = frontmatter.opts,
+    hooks = frontmatter.hooks,
   }
 
   local system_prompt = extract_system_prompt(body)

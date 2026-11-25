@@ -107,7 +107,7 @@ end
 -- ============================================================================
 
 ---Create a child chat with proper configuration
----@param args { parent_chat: table, auto_submit?: boolean, model_type?: "small"|"big" }
+---@param args { parent_chat: table, auto_submit?: boolean, model_type?: "small"|"big", agent_name?: string }
 ---@return table|nil child_chat
 function M.create_child_chat(args)
   local codecompanion = require("codecompanion")
@@ -124,6 +124,18 @@ function M.create_child_chat(args)
     model_type = args.model_type,
   })
   if params then chat_opts.params = params end
+
+  -- Register the agent's frontmatter hooks as chat callbacks (silent no-op
+  -- when no agent name is given, as with swarm/team/twinchat spawns).
+  if args.agent_name then
+    local ok, agents = pcall(require, "hive.agents")
+    if ok then
+      local agent = agents.get(args.agent_name)
+      local hooks_mod = require("hive.agents.hooks")
+      local callbacks = hooks_mod.load(agent)
+      if next(callbacks) then chat_opts.callbacks = callbacks end
+    end
+  end
 
   local log = require("codecompanion.utils.log")
   log:debug(
@@ -288,6 +300,7 @@ function M.spawn_child(args)
   local child_chat = M.create_child_chat({
     parent_chat = args.parent_chat,
     model_type = args.model_type,
+    agent_name = args.agent_name,
   })
   if not child_chat then
     log:error("[Lifecycle] Failed to create child chat")
