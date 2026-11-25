@@ -29,16 +29,18 @@ function M.load(agent)
 
   if not agent or type(agent.hooks) ~= "table" then return callbacks end
 
+  local agent_name = agent.name or "unknown"
   for event, module_path in pairs(agent.hooks) do
     if type(module_path) ~= "string" then
-      log:warn("[Hive hooks] Skipping hook %s: expected a module path string", tostring(event))
+      log:warn("[Hive hooks] Agent %s: skipping hook %s: expected a module path string", agent_name, tostring(event))
     else
       local ok, mod = pcall(require, module_path)
       if not ok then
-        log:error("[Hive hooks] Failed to load %s for %s: %s", tostring(event), module_path, tostring(mod))
+        log:error("[Hive hooks] Agent %s: failed to load %s for %s: %s", agent_name, module_path, tostring(event), tostring(mod))
       elseif type(mod) ~= "function" then
         log:error(
-          "[Hive hooks] Module %s for %s must return a function, got %s",
+          "[Hive hooks] Agent %s: module %s for %s must return a function, got %s",
+          agent_name,
           module_path,
           tostring(event),
           type(mod)

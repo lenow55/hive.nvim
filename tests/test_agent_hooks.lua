@@ -61,9 +61,6 @@ local T = new_set({
 
         -- Capture stub: records the last chat_opts passed to codecompanion.chat
         package.loaded["codecompanion"] = {
-          buf_get_chat = function(bufnr)
-            return _G._chat_by_buf and _G._chat_by_buf[bufnr]
-          end,
           chat = function(opts)
             _G.last_chat_opts = opts
             return { bufnr = 100, hidden = true, opts = opts }
@@ -147,8 +144,6 @@ local T = new_set({
         package.loaded["hive.prune.viewer"] = {
           setup = function() end,
         }
-
-        _G._chat_by_buf = {}
 
         -- Hook modules available to pcall(require, ...) inside hooks.load
         _G.calls = {}
