@@ -199,7 +199,7 @@ function TeammateRuntime:_configure_chat()
         }
 
         if has_new_api then
-          self.chat.tool_registry:add(tool_name, { config = tool_as_config, visible = false })
+          self.chat.tool_registry:add_single_tool(tool_name, { config = tool_as_config, visible = false })
         else
           self.chat.tool_registry:add(tool_name, tool_as_config, { visible = false })
         end
