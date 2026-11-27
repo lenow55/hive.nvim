@@ -191,7 +191,19 @@ local T = new_set({
             )
           end
 
-          chat.tool_registry = { in_use = {}, schemas = {}, groups = {}, add_single_tool = function() end }
+          chat.tool_registry = { in_use = {}, schemas = {}, groups = {} }
+
+          -- Faithful to core v20 ToolRegistry:add_single_tool: `opts.config` is
+          -- the SINGLE tool's config; a missing config is dropped. (Was a no-op
+          -- stub; the A4 fix routes individual tools through add_single_tool,
+          -- so the stub no longer marked tools in_use for the inherit path.)
+          function chat.tool_registry:add_single_tool(tool_name, opts)
+            local tool_cfg = opts and opts.config
+            if not tool_cfg then return nil end
+            self.in_use[tool_name] = true
+            self.schemas["<tool>" .. tool_name .. "</tool>"] = { name = tool_name }
+            return true
+          end
 
           function chat.tool_registry:add_group(group_name, opts)
             local tools_config = opts and opts.config or {}

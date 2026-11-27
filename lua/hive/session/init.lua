@@ -241,7 +241,7 @@ local function _rehydrate_tools(chat, node)
   for tool_name, enabled in pairs(node.tool_registry.in_use or {}) do
     if enabled and not chat.tool_registry.in_use[tool_name] then
       local tool_config = tools_config[tool_name]
-      if tool_config then chat.tool_registry:add(tool_name, { config = tool_config, visible = false }) end
+      if tool_config then chat.tool_registry:add_single_tool(tool_name, { config = tool_config, visible = false }) end
     end
   end
 end

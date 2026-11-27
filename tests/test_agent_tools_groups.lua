@@ -208,10 +208,24 @@ local T = new_set({
             end):totable()
           end
 
-          function reg:add(tool_name, tool_cfg)
-            self.in_use[tool_name] = true
-            self.schemas["<tool>" .. tool_name .. "</tool>"] = { name = tool_name }
-            table.insert(chat.context_items, { id = "<tool>" .. tool_name .. "</tool>" })
+          -- Faithful to core v20 ToolRegistry:add: `opts.config` is the WHOLE
+          -- tools table, and the named tool is looked up INSIDE it. Passing a
+          -- single tool's config (no matching key) is dropped, exactly like the
+          -- real registry. This is what makes the A4 regression catchable.
+          function reg:add(tool_name, opts)
+            opts = opts or {}
+            local tools_config = opts.config
+            if not tools_config then
+              tools_config = require("codecompanion.config").interactions.chat.tools
+            end
+            if tools_config.groups and tools_config.groups[tool_name] then
+              return self:add_group(tool_name, { config = tools_config })
+            end
+            local tool_cfg = tools_config[tool_name]
+            if tool_cfg then
+              return self:add_single_tool(tool_name, { config = tool_cfg, visible = opts.visible })
+            end
+            return nil
           end
 
           function reg:add_tool_system_prompt()
@@ -438,6 +452,38 @@ T["agent_tools_groups"]["no groups in tools list: legacy agent_<name> group path
   expect.equality(facts.tool_item_count, 0)
   expect.equality(facts.in_use, { "list_directory", "skill" })
   expect.equality(facts.has_tool_system_prompt, true)
+end
+
+T["agent_tools_groups"]["regression: an individual tool alongside a group is registered via add_single_tool (v20 add() drops single-tool config)"] = function()
+  local facts = child.lua([[
+    local cc = require("codecompanion.config")
+    cc.interactions.chat.tools.groups.tavily = {
+      description = "Tavily MCP tools",
+      tools = { "tavily__tavily_search" },
+      opts = { collapse_tools = true },
+    }
+    cc.interactions.chat.tools.tavily__tavily_search = {
+      callback = function() return {} end,
+      description = "tavily search",
+    }
+
+    local _, chat, ok = _G.activate_with_def(
+      { md_grps = {
+        type = "subagent",
+        description = "Mixed agent",
+        tools = { "tavily", "read_file" },
+        system_prompt = "Group plus an individual tool.",
+        opts = { include_default_system_prompt = false, include_tools_system_prompt = true },
+      } },
+      405
+    )
+    return {
+      ok = ok,
+      in_use = _G.in_use_names(chat),
+    }
+  ]])
+  expect.equality(facts.ok, true)
+  expect.equality(facts.in_use, { "read_file", "tavily__tavily_search" })
 end
 
 return T

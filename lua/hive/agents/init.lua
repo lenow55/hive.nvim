@@ -864,7 +864,7 @@ function M._add_agent_tools(chat, agent, agent_name, parent_chat)
         local tool_config = tools_config[tool_name]
         if tool_config then
           if has_new_api then
-            chat.tool_registry:add(tool_name, { config = tool_config, visible = false })
+            chat.tool_registry:add_single_tool(tool_name, { config = tool_config, visible = false })
           else
             chat.tool_registry:add(tool_name, tool_config, { visible = false })
           end
@@ -872,7 +872,7 @@ function M._add_agent_tools(chat, agent, agent_name, parent_chat)
           local hive_tool = M._get_tool(tool_name)
           if hive_tool then
             if has_new_api then
-              chat.tool_registry:add(tool_name, { config = hive_tool, visible = false })
+              chat.tool_registry:add_single_tool(tool_name, { config = hive_tool, visible = false })
             else
               chat.tool_registry:add(tool_name, hive_tool, { visible = false })
             end

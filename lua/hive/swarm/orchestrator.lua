@@ -335,7 +335,7 @@ function SwarmOrchestrator:_configure_agent_chat(agent)
             or "Swarm worker tool",
         }
         if has_new_api then
-          agent.chat.tool_registry:add(tool_name, { config = tool_as_config, visible = false })
+          agent.chat.tool_registry:add_single_tool(tool_name, { config = tool_as_config, visible = false })
         else
           agent.chat.tool_registry:add(tool_name, tool_as_config, { visible = false })
         end
