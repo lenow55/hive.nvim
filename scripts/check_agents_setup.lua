@@ -200,9 +200,9 @@ local impl = registry.agents.implementer
 check(
   type(impl) == "table"
     and type(impl.tools) == "table"
-    and vim.tbl_contains(impl.tools, "skill")
+    and vim.tbl_contains(impl.tools, "agent_skills")
     and vim.tbl_contains(impl.tools, "git"),
-  "implementer tools include skill and git"
+  "implementer tools include agent_skills and git"
 )
 check(
   impl and type(impl.permissions) == "table" and impl.permissions.can_spawn_subagents == false,
@@ -239,21 +239,21 @@ check(
 )
 local task_reviewer = registry.agents.task_reviewer
 check(
-  task_reviewer and type(task_reviewer.tools) == "table" and vim.tbl_contains(task_reviewer.tools, "skill"),
-  "task_reviewer tools include skill"
+  task_reviewer and type(task_reviewer.tools) == "table" and vim.tbl_contains(task_reviewer.tools, "agent_skills"),
+  "task_reviewer tools include agent_skills"
 )
 local code_reviewer = registry.agents.code_reviewer
 check(
-  code_reviewer and type(code_reviewer.tools) == "table" and vim.tbl_contains(code_reviewer.tools, "skill"),
-  "code_reviewer tools include skill"
+  code_reviewer and type(code_reviewer.tools) == "table" and vim.tbl_contains(code_reviewer.tools, "agent_skills"),
+  "code_reviewer tools include agent_skills"
 )
 local web_researcher = registry.agents.web_researcher
 check(
   web_researcher
     and type(web_researcher.tools) == "table"
     and vim.tbl_contains(web_researcher.tools, "tavily")
-    and vim.tbl_contains(web_researcher.tools, "skill"),
-  "web_researcher tools include tavily and skill"
+    and vim.tbl_contains(web_researcher.tools, "agent_skills"),
+  "web_researcher tools include tavily and agent_skills"
 )
 
 -- 7. Task tool schema: enum contains the custom agents and the description
