@@ -74,6 +74,11 @@ TaskBatch.__index = TaskBatch
 ---@field tool_count number Number of tools executed so far
 ---@field timeout_timer uv.uv_timer_t|nil Idle timeout timer for this child
 ---@field completed boolean Whether this child has completed
+---@field task_index number Index of this child's task in batch.tasks
+---@field in_grace boolean Whether the interrupt grace window is running
+---@field grace_deadline number|nil Grace window deadline (hrtime nanoseconds)
+---@field grace_timer uv.uv_timer_t|nil Grace window timer
+---@field was_stopped boolean Whether this child was interrupted (stop/API error)
 
 ---@type table<string, TaskBatch>
 local _active_batches = {}
@@ -229,7 +234,16 @@ function TaskBatch:build_status_text(spinner_char)
       local status_icon
       local status_text
 
-      if session.status == "running" then
+      local child_state = self.child_states[child_bufnr]
+      local in_grace = child_state and child_state.in_grace or false
+
+      if in_grace then
+        -- Interrupted (stop/API error) and waiting for a user resume within
+        -- the grace window. The hierarchy status is still "running".
+        local remain_s = math.max(0, math.ceil(((child_state.grace_deadline or 0) - vim.uv.hrtime()) / 1e9))
+        status_icon = "⏸"
+        status_text = fmt("Interrupted — resume within %ds", remain_s)
+      elseif session.status == "running" then
         local tool_info = summary.completed > 0 and fmt(" | ToolCalls: %d", summary.completed) or ""
         if summary.current then
           status_icon = spinner_char
@@ -388,6 +402,88 @@ function TaskBatch:reset_child_timeout_timer(child_bufnr, task_index)
 end
 
 -- ============================================================================
+-- TaskBatch Methods - Interrupt Grace Window
+-- ============================================================================
+
+---Stop the grace timer for a specific child (no-op when not running).
+---@param child_bufnr number
+function TaskBatch:stop_child_grace_timer(child_bufnr)
+  local child_state = self.child_states and self.child_states[child_bufnr]
+  if child_state and child_state.grace_timer then
+    subagent.utils.safe_close_timer(child_state.grace_timer)
+    child_state.grace_timer = nil
+  end
+end
+
+---Start the interrupt grace window for a stopped/errored child.
+---While the window runs the batch does NOT mark the child failed: the user
+---can resume the child chat (CodeCompanionChatSubmitted) and the work
+---continues normally. If the window expires without a resume, the child is
+---completed with an error telling the orchestrator to re-dispatch.
+---@param child_bufnr number
+---@param task_index number
+---@return boolean started (false when grace is disabled or not applicable)
+function TaskBatch:enter_grace(child_bufnr, task_index)
+  local state = self.child_states and self.child_states[child_bufnr]
+  if not state or state.completed or not self._async_delivery then return false end
+  if state.in_grace then return false end
+
+  local cfg = require("hive.config").get().tools
+  local grace_ms = cfg and cfg.interrupt_grace_ms or 0
+  if not grace_ms or grace_ms <= 0 then return false end
+
+  -- The idle timeout must not fire before the grace window does.
+  self:stop_child_timeout_timer(child_bufnr)
+
+  local task_def = self.tasks[task_index]
+  state.in_grace = true
+  state.grace_deadline = vim.uv.hrtime() + grace_ms * 1000000
+
+  local batch = self
+  state.grace_timer = vim.uv.new_timer()
+  state.grace_timer:start(grace_ms, 0, function()
+    state.grace_timer = nil
+    if state.completed then return end
+    state.in_grace = false
+    state.grace_deadline = nil
+    state.was_stopped = false
+
+    log:warn("[Task] Subagent '%s' grace expired without resume; marking failed", task_def.subagent_type)
+    pcall(require("hive.agents.hierarchy").set_status, child_bufnr, "failed")
+
+    batch:on_task_complete(
+      child_bufnr,
+      task_index,
+      "error",
+      fmt(
+        "Subagent '%s' was interrupted (stopped or API error) and not resumed within %ds. Re-dispatch the task if needed.",
+        task_def.subagent_type,
+        math.floor(grace_ms / 1000)
+      ),
+      state.tool_count
+    )
+  end)
+
+  log:info("[Task] Subagent '%s' interrupted; grace window (%dms) armed", task_def.subagent_type, grace_ms)
+  return true
+end
+
+---Cancel the grace window: the user resumed the child chat.
+---@param child_bufnr number
+function TaskBatch:cancel_grace(child_bufnr)
+  local state = self.child_states and self.child_states[child_bufnr]
+  if not state or not state.in_grace then return end
+
+  self:stop_child_grace_timer(child_bufnr)
+  state.in_grace = false
+  state.grace_deadline = nil
+  state.was_stopped = false
+
+  -- The child works again: the idle timeout applies as usual.
+  self:reset_child_timeout_timer(child_bufnr, state.task_index)
+end
+
+-- ============================================================================
 -- TaskBatch Methods - Task Completion
 -- ============================================================================
 
@@ -418,9 +514,15 @@ function TaskBatch:on_task_complete(child_bufnr, task_index, status, data, tool_
   local task_def = self.tasks[task_index]
 
   self:stop_child_timeout_timer(child_bufnr)
+  self:stop_child_grace_timer(child_bufnr)
 
   local child_state = self.child_states[child_bufnr]
-  if child_state then child_state.completed = true end
+  if child_state then
+    child_state.completed = true
+    child_state.in_grace = false
+    child_state.grace_deadline = nil
+    child_state.was_stopped = false
+  end
   local tools_used = tool_count or (child_state and child_state.tool_count) or 0
 
   self.results[task_index] = {
@@ -543,6 +645,11 @@ function TaskBatch:setup_child_listeners(child_bufnr, child_chat, task_index)
     tool_count = 0,
     timeout_timer = nil,
     completed = false,
+    task_index = task_index,
+    in_grace = false,
+    grace_deadline = nil,
+    grace_timer = nil,
+    was_stopped = false,
   }
 
   self:reset_child_timeout_timer(child_bufnr, task_index)
@@ -580,11 +687,30 @@ function TaskBatch:setup_child_listeners(child_bufnr, child_chat, task_index)
         local child_state = batch.child_states[child_bufnr]
         if child_state and child_state.completed then return end
 
+        -- The resume already went out (a new request is in flight) but a
+        -- ChatDone from the interrupted request still arrived: drop it.
+        if child_chat.current_request ~= nil then
+          batch:cancel_grace(child_bufnr)
+          return
+        end
+
+        -- The child is in an interrupt grace window (stop or API error):
+        -- the scheduled ChatDone(stopped) that follows ChatStopped arrives
+        -- here. Absorb it — the grace timer decides the child's fate.
+        if child_state and child_state.in_grace then return end
+
         local ok, err = pcall(function()
           -- chat.status == "error" is set by on_error before ChatDone fires
           local chat_errored = child_chat.status == "error"
 
+          -- API/network error in async mode: give the child a grace window
+          -- for a user resume before marking it failed.
           if chat_errored then
+            local started = batch:enter_grace(child_bufnr, task_index)
+            if started then
+              child_state.was_stopped = true
+              return
+            end
             hierarchy.set_status(child_bufnr, "failed")
           else
             hierarchy.set_status(child_bufnr, "completed")
@@ -636,6 +762,10 @@ function TaskBatch:setup_child_listeners(child_bufnr, child_chat, task_index)
             tool_count = tool_count,
           })
 
+          -- The child reached the end of its (resumed) run: the interrupt
+          -- bookkeeping for it is closed; a future stop arms a fresh grace.
+          if child_state then child_state.was_stopped = false end
+
           batch:on_task_complete(child_bufnr, task_index, final_status, result, tool_count)
         end)
 
@@ -655,6 +785,13 @@ function TaskBatch:setup_child_listeners(child_bufnr, child_chat, task_index)
       on_stopped = function()
         local child_state = batch.child_states[child_bufnr]
         if child_state and child_state.completed then return end
+
+        -- Async mode: the user may resume the child within the grace window.
+        local started = batch:enter_grace(child_bufnr, task_index)
+        if started then
+          child_state.was_stopped = true
+          return
+        end
 
         local ok, err = pcall(function()
           hierarchy.set_status(child_bufnr, "failed")
@@ -691,6 +828,15 @@ function TaskBatch:setup_child_listeners(child_bufnr, child_chat, task_index)
             child_state and child_state.tool_count or 0
           )
         end
+      end,
+
+      on_resumed = function()
+        local child_state = batch.child_states[child_bufnr]
+        if not child_state or child_state.completed then return end
+        -- Note: ChatSubmitted also fires on the initial spawn submit, where
+        -- in_grace is false and cancel_grace is a no-op.
+        batch:cancel_grace(child_bufnr)
+        log:info("[Task] Subagent '%s' resumed by user", task_def.subagent_type)
       end,
 
       on_closed = function()

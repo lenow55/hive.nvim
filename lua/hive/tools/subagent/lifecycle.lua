@@ -234,6 +234,7 @@ end
 ---@field on_tool_finished? fun(event: table, tool_name: string)
 ---@field on_done? fun(event: table)
 ---@field on_stopped? fun(event: table)
+---@field on_resumed? fun(event: table) Fired on CodeCompanionChatSubmitted (user re-submit of the child chat; also fires once on the initial spawn submit)
 ---@field on_closed? fun(event: table)
 
 ---Setup event listeners for a child chat
@@ -262,6 +263,7 @@ function M.setup_listeners(args)
   local chat_events = {
     CodeCompanionChatDone = "on_done",
     CodeCompanionChatStopped = "on_stopped",
+    CodeCompanionChatSubmitted = "on_resumed",
     CodeCompanionChatClosed = "on_closed",
   }
 
