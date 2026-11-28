@@ -91,14 +91,37 @@ local function inject_mocked_runtime()
     local next_bufnr = 500
     local lifecycle = {}
 
-    lifecycle.spawn_child = function(args)
-      next_bufnr = next_bufnr + 1
-      local child_chat = {
-        bufnr = next_bufnr,
+    -- Faithful-enough child chat: the real Chat exposes add_callback /
+    -- remove_callback (hive uses on_completed to capture the pre-reset
+    -- status, because the core resets chat.status to "" before ChatDone).
+    local function make_child_chat(bufnr)
+      local chat = {
+        bufnr = bufnr,
         status = "success",
         current_request = nil,
+        callbacks = {},
         stop = function() end,
+        add_callback = function(self, event, callback)
+          self.callbacks[event] = self.callbacks[event] or {}
+          table.insert(self.callbacks[event], callback)
+          return self
+        end,
+        remove_callback = function(self, event, callback)
+          local list = self.callbacks[event]
+          if list then
+            for i = #list, 1, -1 do
+              if list[i] == callback then table.remove(list, i) end
+            end
+          end
+          return self
+        end,
       }
+      return chat
+    end
+
+    lifecycle.spawn_child = function(args)
+      next_bufnr = next_bufnr + 1
+      local child_chat = make_child_chat(next_bufnr)
       _G.mock_chats = _G.mock_chats or {}
       _G.mock_chats[next_bufnr] = child_chat
       -- Mirror production: a spawned child has a running hierarchy session.
@@ -521,7 +544,7 @@ T["tools"]["async: resume (ChatSubmitted) cancels the grace and the child finish
   expect.equality(true, text:find("Batch complete", 1, true) == nil, "not the last child: no batch-close line")
 end
 
-T["tools"]["async: grace on API error — ChatDone with status=error arms grace; expiry delivers error"] = function()
+T["tools"]["async: grace on API error — pre-reset on_completed(status=error) arms grace; expiry delivers error"] = function()
   inject_mocked_runtime()
   install_delivery_spy()
   child.lua([[
@@ -530,10 +553,19 @@ T["tools"]["async: grace on API error — ChatDone with status=error arms grace;
   ]])
   dispatch_batch("explorer", "analyzer")
 
-  -- VPN-style failure: the core sets status="error" and fires ChatDone (no
-  -- ChatStopped). The mock chat mirrors that.
+  -- VPN-style failure, modeled with the REAL core sequence (init.lua):
+  -- on_error sets status="error"; done() -> finish() captures the status,
+  -- dispatches on_completed {status="error"} (pre-reset), THEN
+  -- ready_for_input() resets status to "", THEN fires ChatDone. So by the
+  -- time on_done runs, chat.status is already "" — hive must rely on the
+  -- on_completed capture, not on chat.status.
   child.lua([[
-    _G.spawned[501].chat.status = "error"
+    local chat = _G.spawned[501].chat
+    chat.status = "error"
+    for _, cb in ipairs(chat.callbacks.on_completed or {}) do
+      cb(chat, { status = "error", error = "network down" })
+    end
+    chat.status = ""
   ]])
   fire_child("on_done", 501)
   local armed = child.lua([[

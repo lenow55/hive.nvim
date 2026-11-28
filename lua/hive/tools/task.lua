@@ -522,6 +522,16 @@ function TaskBatch:on_task_complete(child_bufnr, task_index, status, data, tool_
     child_state.in_grace = false
     child_state.grace_deadline = nil
     child_state.was_stopped = false
+    -- Detach the on_completed capture so the child chat does not retain this
+    -- batch's state after the child completes.
+    if child_state._on_completed_registered then
+      local cchat = self.child_chats[child_bufnr]
+      if cchat and type(cchat.remove_callback) == "function" then
+        pcall(cchat.remove_callback, cchat, "on_completed", child_state._on_completed_capture)
+      end
+      child_state._on_completed_capture = nil
+      child_state._on_completed_registered = false
+    end
   end
   local tools_used = tool_count or (child_state and child_state.tool_count) or 0
 
@@ -650,7 +660,28 @@ function TaskBatch:setup_child_listeners(child_bufnr, child_chat, task_index)
     grace_deadline = nil,
     grace_timer = nil,
     was_stopped = false,
+    -- Pre-reset completion status captured from the core's on_completed
+    -- callback. The core's Chat:finish() resets chat.status to "" BEFORE
+    -- firing ChatDone, so on_done cannot read chat.status == "error" directly.
+    last_completed = nil,
+    _on_completed_capture = nil,
+    _on_completed_registered = false,
   }
+
+  -- Capture the pre-reset status/error from on_completed (dispatched just
+  -- before ChatDone). This is the reliable API/network-error signal. Guarded:
+  -- only real Chat objects expose add_callback.
+  do
+    local child_state = self.child_states[child_bufnr]
+    local function on_completed_capture(_chat, payload)
+      child_state.last_completed = payload and { status = payload.status, error = payload.error } or nil
+    end
+    child_state._on_completed_capture = on_completed_capture
+    if type(child_chat.add_callback) == "function" then
+      child_chat:add_callback("on_completed", on_completed_capture)
+      child_state._on_completed_registered = true
+    end
+  end
 
   self:reset_child_timeout_timer(child_bufnr, task_index)
 
@@ -700,8 +731,11 @@ function TaskBatch:setup_child_listeners(child_bufnr, child_chat, task_index)
         if child_state and child_state.in_grace then return end
 
         local ok, err = pcall(function()
-          -- chat.status == "error" is set by on_error before ChatDone fires
-          local chat_errored = child_chat.status == "error"
+          -- chat.status is already "" here: the core's Chat:finish() resets it
+          -- before firing ChatDone. Use the pre-reset status captured in
+          -- on_completed; fall back to chat.status for chats without that hook.
+          local completed = child_state and child_state.last_completed
+          local chat_errored = (completed and completed.status == "error") or child_chat.status == "error"
 
           -- API/network error in async mode: give the child a grace window
           -- for a user resume before marking it failed.
