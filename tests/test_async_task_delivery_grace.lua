@@ -1,0 +1,753 @@
+-- Tests for T-05:
+--   * per-child async result delivery (each completed child delivers its own
+--     [task_result batch=X agent=N] message; the last one closes the batch)
+--   * interrupt grace window on manual stop / API error, with user resume via
+--     CodeCompanionChatSubmitted on the child chat
+--   * status-block countdown line while a child is in grace
+--
+-- Mirrors tests/test_async_task_delivery.lua (child neovim, mock runtime).
+local MiniTest = require("mini.test")
+
+local expect = MiniTest.expect
+local child = MiniTest.new_child_neovim()
+local new_set = MiniTest.new_set
+
+local T = new_set({
+  hooks = {
+    pre_case = function()
+      child.restart({ "-u", "scripts/minimal_init.lua" })
+      child.lua([[
+        vim.opt.rtp:prepend(".")
+
+        package.loaded["codecompanion.utils.log"] = {
+          debug = function() end,
+          info = function() end,
+          warn = function() end,
+          error = function() end,
+          trace = function() end,
+        }
+
+        package.loaded["codecompanion.interactions.chat.tools.builtin.cmd_tool"] = {}
+        package.loaded["hive.agents.navigation"] = {
+          refresh_winbar = function() end,
+        }
+
+        package.loaded["hive.tools.compat"] = nil
+        package.loaded["hive.tools.task"] = nil
+        package.loaded["hive.tools.consult"] = nil
+        package.loaded["hive.tools.subagent.models"] = nil
+        package.loaded["hive.tools.subagent.messages"] = nil
+        package.loaded["hive.tools.subagent.lifecycle"] = nil
+        package.loaded["hive.tools.subagent.delivery"] = nil
+        package.loaded["hive.agents.hierarchy"] = nil
+      ]])
+    end,
+    post_case = function()
+      child.stop()
+    end,
+  },
+})
+
+T["tools"] = new_set()
+
+--- Inject the mocked subagent runtime. Children stay PENDING: the mock
+--- lifecycle captures the callback table per child so tests can fire
+--- on_done / on_stopped / on_resumed manually.
+local function inject_mocked_runtime()
+  child.lua([=[
+    package.loaded["hive.tools.task"] = nil
+    package.loaded["hive.tools.subagent"] = nil
+    package.loaded["hive.tools.subagent.models"] = nil
+
+    local hierarchy = require("hive.agents.hierarchy")
+    hierarchy.clear()
+
+    -- The real lifecycle.create_child_chat wires agent hooks; stub them so
+    -- mock chats never trigger real submissions.
+    package.loaded["hive.agents"] = {
+      get = function(_name)
+        return nil
+      end,
+      activate = function(_name, _chat, _opts)
+        return true
+      end,
+    }
+    package.loaded["hive.agents.hooks"] = {
+      load = function(_agent)
+        return {}
+      end,
+    }
+
+    local function make_timer()
+      return {
+        stop = function() end,
+        close = function() end,
+        is_closing = function()
+          return false
+        end,
+      }
+    end
+
+    local next_bufnr = 500
+    local lifecycle = {}
+
+    -- Faithful-enough child chat: the real Chat exposes add_callback /
+    -- remove_callback (hive uses on_completed to capture the pre-reset
+    -- status, because the core resets chat.status to "" before ChatDone).
+    local function make_child_chat(bufnr)
+      local chat = {
+        bufnr = bufnr,
+        status = "success",
+        current_request = nil,
+        callbacks = {},
+        stop = function() end,
+        add_callback = function(self, event, callback)
+          self.callbacks[event] = self.callbacks[event] or {}
+          table.insert(self.callbacks[event], callback)
+          return self
+        end,
+        remove_callback = function(self, event, callback)
+          local list = self.callbacks[event]
+          if list then
+            for i = #list, 1, -1 do
+              if list[i] == callback then table.remove(list, i) end
+            end
+          end
+          return self
+        end,
+      }
+      return chat
+    end
+
+    lifecycle.spawn_child = function(args)
+      next_bufnr = next_bufnr + 1
+      local child_chat = make_child_chat(next_bufnr)
+      _G.mock_chats = _G.mock_chats or {}
+      _G.mock_chats[next_bufnr] = child_chat
+      -- Mirror production: a spawned child has a running hierarchy session.
+      hierarchy.create_session({
+        bufnr = next_bufnr,
+        parent_bufnr = args.parent_chat and args.parent_chat.bufnr,
+        agent_name = args.agent_name,
+        agent_type = "subagent",
+        description = args.description or "",
+        hidden = true,
+      })
+      hierarchy.start_timer(next_bufnr)
+      return child_chat, next_bufnr
+    end
+
+    -- Capturing listener: children stay pending until the test fires
+    -- callbacks. _G.spawned[<child_bufnr>] holds the callback table plus the
+    -- owning batch (recovered via the _all_active test hook: setup runs
+    -- right after the batch stored the child chat). The task module is
+    -- resolved at call time because the dispatch may load a fresh task
+    -- instance whose _active_batches the batch is stored in.
+    lifecycle.setup_listeners = function(args)
+      local batch
+      local all_active = require("hive.tools.task")._all_active
+      for _, b in ipairs(all_active()) do
+        if b.child_chats[args.child_bufnr] then
+          batch = b
+        end
+      end
+      _G.spawned = _G.spawned or {}
+      _G.spawned[args.child_bufnr] = {
+        chat = _G.mock_chats and _G.mock_chats[args.child_bufnr],
+        callbacks = args.callbacks,
+        batch = batch,
+      }
+      return args.child_bufnr + 1000
+    end
+
+    lifecycle.cleanup_listeners = function() end
+
+    package.loaded["hive.tools.subagent"] = {
+      utils = {
+        SPINNER_FRAMES = { "-" },
+        STATUS_ICONS = {
+          pending = ".",
+          running = ">",
+          completed = "✓",
+          failed = "✗",
+          cancelled = "x",
+          timer = "t",
+          tools = "u",
+        },
+        IDLE_TIMEOUT_MS = 120000,
+        KEYMAP_HINTS = "]s next · [s prev · ]p parent",
+        capitalize = function(name)
+          return name:sub(1, 1):upper() .. name:sub(2)
+        end,
+        format_duration = function(_ms)
+          return "1.0s"
+        end,
+        get_elapsed_ms = function(_start)
+          return 1000
+        end,
+        create_spinner_timer = function(_args)
+          return make_timer()
+        end,
+        create_timeout_timer = function(_args)
+          return make_timer()
+        end,
+        safe_close_timer = function(timer)
+          if timer and not timer:is_closing() then
+            timer:stop()
+            timer:close()
+          end
+        end,
+        fire = function() end,
+        truncate = function(text, _max)
+          return text
+        end,
+      },
+      status = {
+        render = function() end,
+        clear = function() end,
+        clear_after_delay = function() end,
+      },
+      lifecycle = lifecycle,
+      messages = {
+        extract_result_with_tools = function(args)
+          return "Result from " .. tostring(args.child_bufnr), 1
+        end,
+      },
+    }
+
+    package.loaded["hive.tools.subagent.models"] = {
+      detect_suspicious_fast_completion = function(_args)
+        return false, nil
+      end,
+      get_model = function(_type)
+        return nil
+      end,
+      is_expensive_model = function(_adapter, _model)
+        return false
+      end,
+    }
+  ]=])
+end
+
+--- Mock parent chat (the chat the delivery is aimed at).
+local function make_parent()
+  child.lua([=[
+    _G.test_parent = {
+      bufnr = vim.api.nvim_create_buf(false, true),
+      current_request = nil,
+      _compacting = false,
+      tool_orchestrator = nil,
+      buf_messages = {},
+      messages = {},
+      submitted = 0,
+      add_buf_message = function(self, data) table.insert(self.buf_messages, data) end,
+      add_message = function(self, data) table.insert(self.messages, data) end,
+      submit = function(self, _opts) self.submitted = self.submitted + 1 end,
+    }
+  ]=])
+end
+
+--- Delivery spy: mirrors the production delivery.lua tag/message shape but
+--- delivers synchronously so tests can assert without event timing.
+--- NOTE: only hive.tools.task is cleared here — the mocked subagent runtime
+--- installed by inject_mocked_runtime must survive (task.lua binds the
+--- subagent upvalue at require time).
+local function install_delivery_spy()
+  child.lua([=[
+    package.loaded["hive.tools.task"] = nil
+    package.loaded["hive.tools.subagent.delivery"] = {
+      request_delivery = function(chat, batch_id, result_text, is_error, opts)
+        local tag = string.format(opts and opts.tag_prefix or "[task_result batch=%s]", batch_id)
+        if is_error then tag = tag .. " [ERROR]" end
+        chat:add_buf_message({ role = "user", content = tag })
+        chat:add_message({ role = "user", content = string.format("%s\n%s", tag, result_text) })
+        chat:submit({ auto_submit = true })
+      end,
+    }
+  ]=])
+end
+
+--- Dispatch a two-task batch (agents agent_a and agent_b) against the mock
+--- parent. Returns the dispatch marker payload (with batch id) and the
+--- child count.
+local function dispatch_batch(agent_a, agent_b)
+  make_parent()
+  local code = string.format(
+    [[
+    local api = vim.api
+    local task = require("hive.tools.task")
+    local calls = {}
+
+    task.cmds[1]({
+      chat = _G.test_parent,
+    }, {
+      tasks = {
+        { subagent_type = "%s", description = "First task", prompt = "do a" },
+        { subagent_type = "%s", description = "Second task", prompt = "do b" },
+      },
+    }, {
+      output_cb = function(res)
+        calls[#calls + 1] = res
+      end,
+    })
+
+    return {
+      dispatch = calls[1],
+      child_count = vim.tbl_count(_G.spawned),
+    }
+  ]],
+    agent_a,
+    agent_b
+  )
+  return child.lua(code)
+end
+
+--- Fire a child listener callback by child bufnr (the child's own events).
+local function fire_child(event, child_bufnr)
+  local code = string.format(
+    [[
+    local n = %d
+    local s = _G.spawned[n]
+    if s and s.callbacks["%s"] then
+      s.callbacks["%s"]({ data = { bufnr = n } })
+      return true
+    end
+    return false
+  ]],
+    child_bufnr,
+    event,
+    event
+  )
+  child.lua(code)
+end
+
+local function parent_msgs()
+  return child.lua_get("#_G.test_parent.messages") or 0
+end
+
+local function parent_msg(i)
+  return child.lua_get("_G.test_parent.messages[" .. i .. "].content") or ""
+end
+
+T["tools"]["async: each completed child delivers its own [task_result batch=X agent=N] message"] = function()
+  inject_mocked_runtime()
+  install_delivery_spy()
+  child.lua([[
+    local config = require("hive.config")
+    config.setup({ tools = { async_delivery = true } })
+  ]])
+  local result = dispatch_batch("explorer", "analyzer")
+  expect.equality(result.child_count, 2, "two children must spawn")
+  expect.equality(
+    true,
+    result.dispatch.data:find("2 subagent(s) started in the background", 1, true) ~= nil,
+    "dispatch marker unchanged"
+  )
+  local batch_id = result.dispatch.data:match("batch=(task_[%d_]+)")
+  expect.equality(true, batch_id ~= nil, "dispatch marker must contain batch=<id>")
+  expect.equality(parent_msgs(), 0, "nothing may be delivered before children complete")
+
+  -- Child A (501) finishes first, while child B (502) is still running.
+  fire_child("on_done", 501)
+  expect.equality(parent_msgs(), 1, "the first completed child must deliver its own message")
+  local first = parent_msg(1)
+  local first_agent = first:match('<subagent_result agent="([^"]+)"')
+  expect.equality(true, first_agent ~= nil, "first message must carry a single <subagent_result> block")
+  expect.equality(#{ first:gmatch("<subagent_result") }, 1, "first message must contain exactly one block")
+  expect.equality(
+    true,
+    first:find("[task_result batch=" .. batch_id .. " agent=" .. first_agent .. "]", 1, true) ~= nil,
+    "first message must carry the per-child tag, got: " .. first
+  )
+  expect.equality(
+    true,
+    first:find("Batch complete", 1, true) == nil,
+    "the non-last child's delivery must not contain the batch-complete line"
+  )
+
+  -- Child B (502) finishes: its message closes the batch.
+  fire_child("on_done", 502)
+  expect.equality(parent_msgs(), 2, "the last child must deliver its own message too")
+  local second = parent_msg(2)
+  local second_agent = second:match('<subagent_result agent="([^"]+)"')
+  expect.equality(true, second_agent ~= nil, "second message must carry a single <subagent_result> block")
+  expect.equality(#{ second:gmatch("<subagent_result") }, 1, "second message must contain exactly one block")
+  expect.equality(true, first_agent ~= second_agent, "the two messages must be for different agents")
+  expect.equality(
+    true,
+    second:find("[task_result batch=" .. batch_id .. " agent=" .. second_agent .. "]", 1, true) ~= nil,
+    "second message must carry the per-child tag, got: " .. second
+  )
+  expect.equality(
+    true,
+    second:find("Batch complete: 2 succeeded, 0 failed", 1, true) ~= nil,
+    "the last child's message must close the batch with success/failure counts"
+  )
+  expect.equality(
+    true,
+    second:find("no further results for batch " .. batch_id, 1, true) ~= nil,
+    "the batch-complete line must name the batch id"
+  )
+  expect.equality(true, second:find("[ERROR]", 1, true) == nil, "an all-success batch must not be flagged [ERROR]")
+end
+
+T["tools"]["interrupt_grace_ms defaults to 120000 and is overridable via setup"] = function()
+  local result = child.lua([[
+    local config = require("hive.config")
+    local def = config.get().tools.interrupt_grace_ms
+    config.setup({ tools = { interrupt_grace_ms = 250 } })
+    local ovr = config.get().tools.interrupt_grace_ms
+    config.setup({ tools = { interrupt_grace_ms = 0 } })
+    local off = config.get().tools.interrupt_grace_ms
+    return { def = def, ovr = ovr, off = off }
+  ]])
+  expect.equality(result.def, 120000, "default interrupt_grace_ms must be 120000")
+  expect.equality(result.ovr, 250, "setup must override interrupt_grace_ms")
+  expect.equality(result.off, 0, "setup must allow 0 (grace disabled)")
+end
+
+T["tools"]["async: grace on manual stop — batch stays pending, grace armed, expiry delivers error"] = function()
+  inject_mocked_runtime()
+  install_delivery_spy()
+  child.lua([[
+    local config = require("hive.config")
+    config.setup({ tools = { async_delivery = true, interrupt_grace_ms = 250 } })
+  ]])
+  dispatch_batch("explorer", "analyzer")
+
+  fire_child("on_stopped", 501)
+  local armed = child.lua([[
+    local s = _G.spawned[501]
+    local st = s.batch.child_states[501]
+    return {
+      pending = s.batch.pending,
+      in_grace = st.in_grace,
+      deadline_set = st.grace_deadline ~= nil,
+    }
+  ]])
+  expect.equality(armed.pending, 2, "stopped child must NOT complete the batch (pending unchanged)")
+  expect.equality(armed.in_grace, true, "ChatStopped must arm the grace window (async mode)")
+  expect.equality(armed.deadline_set, true, "grace_deadline must be set when grace is armed")
+  expect.equality(parent_msgs(), 0, "nothing may be delivered while grace is running")
+
+  -- The scheduled ChatDone(stopped) from Chat:stop() arrives next. In the
+  -- core, stop() clears current_request and keeps status "cancelling"
+  -- (read before the ChatDone reset): on_done must ABSORB it — no completion,
+  -- no second grace.
+  child.lua([[
+    _G.spawned[501].chat.status = "cancelling"
+  ]])
+  fire_child("on_done", 501)
+  local absorbed = child.lua([[
+    local s = _G.spawned[501]
+    return {
+      pending = s.batch.pending,
+      in_grace = s.batch.child_states[501].in_grace,
+    }
+  ]])
+  expect.equality(absorbed.pending, 2, "stale ChatDone(stopped) after stop must not complete the child")
+  expect.equality(absorbed.in_grace, true, "grace must survive the scheduled ChatDone(stopped)")
+  expect.equality(parent_msgs(), 0, "the absorbed ChatDone must not deliver anything")
+
+  -- Without a resume, the grace window (250ms) expires -> per-child error.
+  vim.wait(600)
+  local expired = child.lua([[
+    local s = _G.spawned[501]
+    return {
+      pending = s.batch.pending,
+      in_grace = s.batch.child_states[501].in_grace,
+    }
+  ]])
+  expect.equality(expired.pending, 1, "grace expiry must complete the interrupted child with an error")
+  expect.equality(expired.in_grace, false, "grace must be cleared after expiry")
+  expect.equality(parent_msgs(), 1, "grace expiry must deliver the per-child error")
+  local text = parent_msg(1)
+  expect.equality(
+    true,
+    text:find("was interrupted (stopped or API error) and not resumed within 0s", 1, true) ~= nil,
+    "grace-expiry text must state the interrupt and the actual grace bound (250ms -> 0s), got: " .. text
+  )
+  expect.equality(true, text:find("Re-dispatch the task if needed", 1, true) ~= nil)
+  expect.equality(true, text:find("[ERROR]", 1, true) ~= nil, "grace-expiry delivery must be flagged [ERROR]")
+  expect.equality(
+    true,
+    text:find("Batch complete", 1, true) == nil,
+    "the other child is still running: no batch-complete line yet"
+  )
+
+  -- The second child still completes normally and closes the batch.
+  fire_child("on_done", 502)
+  expect.equality(parent_msgs(), 2, "second child must deliver its own result")
+  expect.equality(child.lua_get("_G.spawned[502].batch.pending"), 0, "the batch must close on the last child")
+  local last = parent_msg(2)
+  expect.equality(
+    true,
+    last:find("Batch complete: 1 succeeded, 1 failed", 1, true) ~= nil,
+    "batch-complete line must reflect one success and one interrupted failure, got: " .. last
+  )
+end
+
+T["tools"]["async: resume (ChatSubmitted) cancels the grace and the child finishes normally"] = function()
+  inject_mocked_runtime()
+  install_delivery_spy()
+  child.lua([[
+    local config = require("hive.config")
+    config.setup({ tools = { async_delivery = true, interrupt_grace_ms = 250 } })
+  ]])
+  dispatch_batch("explorer", "analyzer")
+
+  fire_child("on_stopped", 501)
+  expect.equality(
+    child.lua_get("_G.spawned[501].batch.child_states[501].in_grace"),
+    true,
+    "grace must be armed after stop"
+  )
+
+  -- The user re-submits the child chat: CodeCompanionChatSubmitted fires.
+  fire_child("on_resumed", 501)
+  local resumed = child.lua([[
+    local st = _G.spawned[501].batch.child_states[501]
+    return {
+      in_grace = st.in_grace,
+      deadline = st.grace_deadline,
+      pending = _G.spawned[501].batch.pending,
+    }
+  ]])
+  expect.equality(resumed.in_grace, false, "ChatSubmitted must cancel the grace window")
+  expect.equality(resumed.deadline, nil, "grace_deadline must be cleared on resume")
+  expect.equality(resumed.pending, 2, "resume must not complete the batch")
+  expect.equality(parent_msgs(), 0, "resume must not deliver anything")
+
+  -- A second interrupt on the same still-running child must arm a fresh
+  -- grace (repeatable, no counter), and resume must cancel it again.
+  fire_child("on_stopped", 501)
+  expect.equality(
+    child.lua_get("_G.spawned[501].batch.child_states[501].in_grace"),
+    true,
+    "a later stop on a running child must arm a fresh grace window (repeatable)"
+  )
+  fire_child("on_resumed", 501)
+  expect.equality(
+    child.lua_get("_G.spawned[501].batch.child_states[501].in_grace"),
+    false,
+    "the second resume must cancel the second grace window"
+  )
+
+  -- The child now finishes normally (the resumed request's ChatDone).
+  fire_child("on_done", 501)
+  expect.equality(child.lua_get("_G.spawned[501].batch.pending"), 1, "resumed child must complete with its result")
+  expect.equality(parent_msgs(), 1, "the resumed child must deliver its per-child result")
+  local text = parent_msg(1)
+  expect.equality(true, text:find("Result from 501", 1, true) ~= nil, "delivery must carry the child's result")
+  expect.equality(true, text:find("<subagent_result", 1, true) ~= nil)
+  expect.equality(true, text:find("[ERROR]", 1, true) == nil, "a resumed + completed child is a success")
+  expect.equality(true, text:find("Batch complete", 1, true) == nil, "not the last child: no batch-close line")
+end
+
+T["tools"]["async: grace on API error — pre-reset on_completed(status=error) arms grace; expiry delivers error"] = function()
+  inject_mocked_runtime()
+  install_delivery_spy()
+  child.lua([[
+    local config = require("hive.config")
+    config.setup({ tools = { async_delivery = true, interrupt_grace_ms = 250 } })
+  ]])
+  dispatch_batch("explorer", "analyzer")
+
+  -- VPN-style failure, modeled with the REAL core sequence (init.lua):
+  -- on_error sets status="error"; done() -> finish() captures the status,
+  -- dispatches on_completed {status="error"} (pre-reset), THEN
+  -- ready_for_input() resets status to "", THEN fires ChatDone. So by the
+  -- time on_done runs, chat.status is already "" — hive must rely on the
+  -- on_completed capture, not on chat.status.
+  child.lua([[
+    local chat = _G.spawned[501].chat
+    chat.status = "error"
+    for _, cb in ipairs(chat.callbacks.on_completed or {}) do
+      cb(chat, { status = "error", error = "network down" })
+    end
+    chat.status = ""
+  ]])
+  fire_child("on_done", 501)
+  local armed = child.lua([[
+    local s = _G.spawned[501]
+    local st = s.batch.child_states[501]
+    return {
+      in_grace = st.in_grace,
+      deadline_set = st.grace_deadline ~= nil,
+      pending = s.batch.pending,
+    }
+  ]])
+  expect.equality(armed.in_grace, true, "API-error ChatDone must arm the grace window (async mode)")
+  expect.equality(armed.deadline_set, true, "grace_deadline must be set on API error")
+  expect.equality(armed.pending, 2, "API error must not complete the batch immediately")
+  expect.equality(parent_msgs(), 0, "nothing may be delivered while grace is running")
+
+  -- No resume: grace expires -> per-child error delivery.
+  vim.wait(600)
+  expect.equality(child.lua_get("_G.spawned[501].batch.pending"), 1, "grace expiry must complete the errored child")
+  expect.equality(parent_msgs(), 1, "grace expiry must deliver the per-child error")
+  local text = parent_msg(1)
+  expect.equality(
+    true,
+    text:find("was interrupted (stopped or API error) and not resumed within 0s", 1, true) ~= nil,
+    "grace-expiry text must cover the API-error case too, got: " .. text
+  )
+  expect.equality(true, text:find("[ERROR]", 1, true) ~= nil)
+
+  -- The batch still closes when the other child finishes.
+  fire_child("on_done", 502)
+  expect.equality(parent_msgs(), 2, "the second child must deliver its own result")
+  expect.equality(child.lua_get("_G.spawned[502].batch.pending"), 0, "the batch must close on the last child")
+  expect.equality(
+    true,
+    parent_msg(2):find("Batch complete: 1 succeeded, 1 failed", 1, true) ~= nil,
+    "batch-complete line must reflect the mixed outcome"
+  )
+end
+
+T["tools"]["async: stale ChatDone after resume (in-flight request) is dropped"] = function()
+  inject_mocked_runtime()
+  install_delivery_spy()
+  child.lua([[
+    local config = require("hive.config")
+    config.setup({ tools = { async_delivery = true, interrupt_grace_ms = 250 } })
+  ]])
+  dispatch_batch("explorer", "analyzer")
+
+  fire_child("on_stopped", 501)
+  fire_child("on_resumed", 501)
+  -- The user's resume created a new in-flight request. The OLD request's
+  -- ChatDone can still arrive: it must be dropped (current_request ~= nil),
+  -- not delivered as a result for the interrupted turn.
+  child.lua([[
+    _G.spawned[501].chat.current_request = {}
+  ]])
+  fire_child("on_done", 501)
+  expect.equality(
+    child.lua_get("_G.spawned[501].batch.pending"),
+    2,
+    "a stale ChatDone from the interrupted request must not complete the child"
+  )
+  expect.equality(parent_msgs(), 0, "a stale ChatDone must not be delivered")
+
+  -- The REAL completion of the resumed request arrives: normal delivery.
+  child.lua([[
+    _G.spawned[501].chat.current_request = nil
+  ]])
+  fire_child("on_done", 501)
+  expect.equality(
+    child.lua_get("_G.spawned[501].batch.pending"),
+    1,
+    "the resumed request's own ChatDone must complete the child"
+  )
+  expect.equality(parent_msgs(), 1, "exactly one delivery (the real one)")
+  expect.equality(true, parent_msg(1):find("Result from 501", 1, true) ~= nil)
+end
+
+T["tools"]["async: status block shows 'Interrupted — resume within Ns' while in grace"] = function()
+  inject_mocked_runtime()
+  install_delivery_spy()
+  child.lua([[
+    local config = require("hive.config")
+    config.setup({ tools = { async_delivery = true, interrupt_grace_ms = 250 } })
+  ]])
+  dispatch_batch("explorer", "analyzer")
+
+  fire_child("on_stopped", 501)
+  local status_text = child.lua([[
+    local batch = _G.spawned[501].batch
+    return batch:build_status_text("-")
+  ]])
+  expect.equality(
+    true,
+    status_text:find("Interrupted — resume within", 1, true) ~= nil,
+    "grace child must show the interrupt countdown line, got: " .. status_text
+  )
+  expect.equality(
+    true,
+    status_text:match("Interrupted — resume within (%d+)s") ~= nil,
+    "the countdown must carry a number of seconds"
+  )
+
+  -- Grace cleared (via resume) -> the line must be gone again.
+  fire_child("on_resumed", 501)
+  local after = child.lua([[
+    local batch = _G.spawned[501].batch
+    return batch:build_status_text("-")
+  ]])
+  expect.equality(
+    true,
+    after:find("Interrupted — resume within", 1, true) == nil,
+    "after resume the interrupt line must disappear, got: " .. after
+  )
+end
+
+T["tools"]["blocking mode: ChatStopped is an immediate error (no grace), consolidated callback unchanged"] = function()
+  inject_mocked_runtime()
+  install_delivery_spy()
+  child.lua([[
+    local config = require("hive.config")
+    config.setup({ tools = { async_delivery = false } })
+  ]])
+  make_parent()
+  -- Blocking dispatch: capture the final consolidated callback payload.
+  local result = child.lua([[
+    local api = vim.api
+    local task = require("hive.tools.task")
+    _G.blocking_cb = { called = false }
+
+    task.cmds[1]({
+      chat = _G.test_parent,
+    }, {
+      tasks = {
+        { subagent_type = "explorer", description = "First task", prompt = "do a" },
+        { subagent_type = "analyzer", description = "Second task", prompt = "do b" },
+      },
+    }, {
+      output_cb = function(res)
+        _G.blocking_cb.called = true
+        _G.blocking_cb.res = res
+      end,
+    })
+    return { child_count = vim.tbl_count(_G.spawned) }
+  ]])
+  expect.equality(result.child_count, 2, "two children must spawn")
+  expect.equality(child.lua_get("_G.blocking_cb.called"), false, "blocking callback must not fire while children run")
+
+  fire_child("on_stopped", 501)
+  expect.equality(
+    child.lua_get("_G.spawned[501].batch.child_states[501].in_grace == false"),
+    true,
+    "blocking mode must not arm the grace window"
+  )
+  expect.equality(
+    child.lua_get("_G.spawned[501].batch.pending"),
+    1,
+    "blocking: the stopped child completes the batch slot immediately"
+  )
+  expect.equality(parent_msgs(), 0, "blocking mode must never use the delivery queue")
+
+  -- The blocking callback fires when the last child completes.
+  fire_child("on_done", 502)
+  local final = child.lua([[
+    return {
+      called = _G.blocking_cb.called,
+      status = _G.blocking_cb.res and _G.blocking_cb.res.status,
+      data = _G.blocking_cb.res and _G.blocking_cb.res.data,
+      pending = _G.spawned[502].batch.pending,
+    }
+  ]])
+  expect.equality(final.pending, 0, "blocking batch must still close on the last child")
+  expect.equality(final.called, true, "blocking output_cb must fire exactly once at the end")
+  expect.equality(final.status, "error", "a stopped child must make the batch an error")
+  expect.equality(true, final.data:find("was stopped before completion", 1, true) ~= nil, "legacy stop text kept")
+  expect.equality(
+    true,
+    final.data:find("Batch completed: 1 succeeded, 1 failed", 1, true) ~= nil,
+    "consolidated closing line unchanged"
+  )
+  expect.equality(true, final.data:find('<subagent_result agent="', 1, true) ~= nil, "consolidated blocks unchanged")
+  expect.equality(parent_msgs(), 0, "blocking mode must never use the delivery queue")
+end
+
+return T

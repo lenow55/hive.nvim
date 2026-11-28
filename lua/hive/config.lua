@@ -154,6 +154,12 @@ M.defaults = {
     -- Deliver task batch results as separate messages when the parent chat is
     -- idle, instead of blocking the tool call until the batch finishes.
     async_delivery = false,
+    -- Grace window (ms) a task batch gives an interrupted child (stopped by
+    -- the user, or an API/network error) to be resumed, in async mode. The
+    -- child can be re-submitted within this window; if not, it is reported
+    -- as a failure ("not resumed"). 0 = disabled (the error is delivered
+    -- immediately, legacy behavior).
+    interrupt_grace_ms = 120000,
     consult = { enabled = true },
     team = { enabled = true },
     enter_plan_mode = { enabled = true },
