@@ -861,20 +861,31 @@ function M._add_agent_tools(chat, agent, agent_name, parent_chat)
       else
         if chat.tool_registry.in_use[tool_name] then goto continue end
 
+        -- Single tools MUST be added with visible = true: Chat:check_context()
+        -- (run on every submit) reconciles the registry against context
+        -- markers rendered in the buffer, and only visible tools get a marker
+        -- rendered (Context:add skips invisible ones). Group members are
+        -- protected by their group's marker via expand_group_ref, but a
+        -- visible=false single tool has no marker and no owning group, so it
+        -- gets silently dropped from in_use/schemas on the child's first
+        -- submit — the model still "calls" it (execution resolves from the
+        -- global tools config, not the per-chat registry) but its schema is
+        -- absent from the request. Child chats are hidden, so the marker is
+        -- only a cosmetic cost.
         local tool_config = tools_config[tool_name]
         if tool_config then
           if has_new_api then
-            chat.tool_registry:add_single_tool(tool_name, { config = tool_config, visible = false })
+            chat.tool_registry:add_single_tool(tool_name, { config = tool_config, visible = true })
           else
-            chat.tool_registry:add(tool_name, tool_config, { visible = false })
+            chat.tool_registry:add(tool_name, tool_config, { visible = true })
           end
         else
           local hive_tool = M._get_tool(tool_name)
           if hive_tool then
             if has_new_api then
-              chat.tool_registry:add_single_tool(tool_name, { config = hive_tool, visible = false })
+              chat.tool_registry:add_single_tool(tool_name, { config = hive_tool, visible = true })
             else
-              chat.tool_registry:add(tool_name, hive_tool, { visible = false })
+              chat.tool_registry:add(tool_name, hive_tool, { visible = true })
             end
           end
         end

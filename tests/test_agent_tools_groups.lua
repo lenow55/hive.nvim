@@ -160,10 +160,14 @@ local T = new_set({
           -- add_group resolves members via the TOP-LEVEL tools_config lookup
           -- (exactly like the real add_group), so group-named members are
           -- silently dropped there; add_single_tool marks a tool in_use.
+          -- `visible` is recorded (real Context:add only renders the tool's
+          -- marker when visible, which is what keeps it through
+          -- Chat:check_context reconciliation on the next submit).
           local reg = {
             in_use = {},
             schemas = {},
             groups = {},
+            visible = {},
             add_single_tool = function() end,
             add_group = function() end,
           }
@@ -174,6 +178,10 @@ local T = new_set({
             if not tool_cfg then return nil end
             self.in_use[tool_name] = true
             self.schemas["<tool>" .. tool_name .. "</tool>"] = { name = tool_name }
+            self.visible[tool_name] = opts and opts.visible ~= false
+            if self.visible[tool_name] then
+              table.insert(chat.context_items, { id = "<tool>" .. tool_name .. "</tool>" })
+            end
             return true
           end
 
@@ -182,15 +190,21 @@ local T = new_set({
             local tools_config = opts and opts.config or {}
             local group_config = tools_config.groups and tools_config.groups[group_name]
             if not group_config or not group_config.tools then return nil end
+            -- Faithful to core v20: members are added with visible =
+            -- not collapse_tools, and only collapsed groups render the
+            -- group marker (which check_context uses to protect members).
+            local collapse_tools = (group_config.opts or {}).collapse_tools ~= false
             local added = {}
             for _, tool_name in ipairs(group_config.tools) do
               local tool_cfg = tools_config[tool_name]
-              if tool_cfg and self:add_single_tool(tool_name, { config = tool_cfg }) then
+              if tool_cfg and self:add_single_tool(tool_name, { config = tool_cfg, visible = not collapse_tools }) then
                 table.insert(added, tool_name)
               end
             end
             self.groups[group_name] = added
-            table.insert(chat.context_items, { id = "<group>" .. group_name .. "</group>" })
+            if collapse_tools then
+              table.insert(chat.context_items, { id = "<group>" .. group_name .. "</group>" })
+            end
             return self
           end
 
@@ -484,6 +498,49 @@ T["agent_tools_groups"]["regression: an individual tool alongside a group is reg
   ]])
   expect.equality(facts.ok, true)
   expect.equality(facts.in_use, { "read_file", "tavily__tavily_search" })
+end
+
+T["agent_tools_groups"]["regression: single tool alongside a group is added visible (check_context keeps it)"] = function()
+  local facts = child.lua([[
+    local cc = require("codecompanion.config")
+    cc.interactions.chat.tools.groups.tavily = {
+      description = "Tavily MCP tools",
+      tools = { "tavily__tavily_search" },
+      opts = { collapse_tools = true },
+    }
+    cc.interactions.chat.tools.tavily__tavily_search = {
+      callback = function() return {} end,
+      description = "tavily search",
+    }
+
+    local _, chat, ok = _G.activate_with_def(
+      { md_grps = {
+        type = "subagent",
+        description = "Mixed agent",
+        tools = { "tavily", "skill" },
+        system_prompt = "Group plus an individual tool.",
+        opts = { include_default_system_prompt = false, include_tools_system_prompt = true },
+      } },
+      406
+    )
+    local skill_marker = vim.iter(chat.context_items)
+      :filter(function(i) return i.id == "<tool>skill</tool>" end)
+      :totable()
+    return {
+      ok = ok,
+      in_use = _G.in_use_names(chat),
+      -- The single tool's context marker must be rendered: Chat:check_context()
+      -- drops tools whose marker is absent from the buffer (only visible tools
+      -- get one). Invisible single tools next to a group were silently pruned
+      -- on the child's first submit (real run_command/get_diagnostics case).
+      skill_visible = chat.tool_registry.visible.skill,
+      skill_marker_count = #skill_marker,
+    }
+  ]])
+  expect.equality(facts.ok, true)
+  expect.equality(facts.in_use, { "skill", "tavily__tavily_search" })
+  expect.equality(facts.skill_visible, true, "single tool next to a group must be added visible")
+  expect.equality(facts.skill_marker_count, 1, "single tool must get its own context marker")
 end
 
 return T
