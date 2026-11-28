@@ -391,6 +391,23 @@ end
 -- TaskBatch Methods - Task Completion
 -- ============================================================================
 
+---Format a single child's <subagent_result> block. Shared by the blocking
+--- (consolidated) and async (per-child) delivery paths.
+---@param result TaskResult
+---@return string
+local function format_child_block(result)
+  return fmt(
+    [[<subagent_result agent="%s" task="%s" status="%s" tools="%d">
+%s
+</subagent_result>]],
+    result.agent,
+    result.description,
+    result.status,
+    result.tool_count or 0,
+    result.data
+  )
+end
+
 ---Handle completion of a single task in the batch
 ---@param child_bufnr number
 ---@param task_index number
@@ -430,66 +447,79 @@ function TaskBatch:on_task_complete(child_bufnr, task_index, status, data, tool_
       ns_id = self.ns_id,
     })
 
-    local hierarchy = require("hive.agents.hierarchy")
-    local total_elapsed = subagent.utils.get_elapsed_ms(self.start_time)
-    local total_duration = subagent.utils.format_duration(total_elapsed)
-
-    local success_count = 0
-    local error_count = 0
-    local total_tools = 0
-    local result_parts = {}
-
-    for i, result in ipairs(self.results) do
-      if result.status == "success" then
-        success_count = success_count + 1
-      else
-        error_count = error_count + 1
-      end
-      total_tools = total_tools + (result.tool_count or 0)
-
-      table.insert(
-        result_parts,
-        fmt(
-          [[<subagent_result agent="%s" task="%s" status="%s" tools="%d">
-%s
-</subagent_result>]],
-          result.agent,
-          result.description,
-          result.status,
-          result.tool_count or 0,
-          result.data
-        )
-      )
-    end
-
-    local consolidated_result = table.concat(result_parts, "\n\n")
-    consolidated_result = consolidated_result
-      .. fmt(
-        "\n\n(Batch completed: %d succeeded, %d failed, %d total tools, total time: %s)",
-        success_count,
-        error_count,
-        total_tools,
-        total_duration
-      )
-
-    self:cleanup()
-
     if self._async_delivery then
       -- Non-blocking mode: the orchestrator was already released at dispatch.
-      -- Deliver the consolidated result as a message on the parent's next
-      -- idle point instead of via the (already-consumed) callback.
+      -- Each child was delivered as its own message on the parent's next idle
+      -- point; this last one closes the batch.
+      local result = self.results[task_index]
+      local success_count = 0
+      for _, r in ipairs(self.results) do
+        if r.status == "success" then success_count = success_count + 1 end
+      end
+      local text = format_child_block(result)
+        .. fmt(
+          "\n\n(Batch complete: %d succeeded, %d failed — no further results for batch %s will arrive)",
+          success_count,
+          #self.results - success_count,
+          self.batch_id
+        )
       require("hive.tools.subagent.delivery").request_delivery(
         self.parent_chat,
         self.batch_id,
-        consolidated_result,
-        error_count > 0
+        text,
+        status ~= "success",
+        { tag_prefix = "[task_result batch=%s agent=" .. result.agent .. "]" }
       )
+
+      self:cleanup()
     else
+      -- Blocking mode: deliver the consolidated result to the callback.
+      local total_elapsed = subagent.utils.get_elapsed_ms(self.start_time)
+      local total_duration = subagent.utils.format_duration(total_elapsed)
+
+      local success_count = 0
+      local error_count = 0
+      local total_tools = 0
+      local result_parts = {}
+
+      for _, result in ipairs(self.results) do
+        if result.status == "success" then
+          success_count = success_count + 1
+        else
+          error_count = error_count + 1
+        end
+        total_tools = total_tools + (result.tool_count or 0)
+        table.insert(result_parts, format_child_block(result))
+      end
+
+      local consolidated_result = table.concat(result_parts, "\n\n")
+      consolidated_result = consolidated_result
+        .. fmt(
+          "\n\n(Batch completed: %d succeeded, %d failed, %d total tools, total time: %s)",
+          success_count,
+          error_count,
+          total_tools,
+          total_duration
+        )
+
+      self:cleanup()
       self.callback({
         status = error_count > 0 and "error" or "success",
         data = consolidated_result,
       })
     end
+  elseif self._async_delivery then
+    -- Non-blocking mode, other children still pending: deliver THIS child's
+    -- result as its own message (a fast agent no longer waits for the slow
+    -- one). The batch-complete line is appended by the last child only.
+    local result = self.results[task_index]
+    require("hive.tools.subagent.delivery").request_delivery(
+      self.parent_chat,
+      self.batch_id,
+      format_child_block(result),
+      status ~= "success",
+      { tag_prefix = "[task_result batch=%s agent=" .. result.agent .. "]" }
+    )
   end
 end
 
@@ -905,6 +935,18 @@ return {
   name = "task",
   -- Test hook: resolve the configured default subagent type at call time.
   _resolve_default = resolve_default_subagent_type,
+  -- Test hook: enumerate all active batches (no parent filter), sorted by
+  -- batch_id. Lets tests recover the TaskBatch that owns a spawned child.
+  _all_active = function()
+    local all = {}
+    for _, b in pairs(_active_batches) do
+      table.insert(all, b)
+    end
+    table.sort(all, function(a, b)
+      return a.batch_id < b.batch_id
+    end)
+    return all
+  end,
   cmds = {
     ---Execute the task tool (async pattern - does not return immediately)
     ---@param tools table

@@ -332,6 +332,7 @@ T["tools"]["async batch delivers the consolidated result on completion"] = funct
       first = calls[1],
       delivery_count = #_G.deliveries,
       delivery = _G.deliveries[1],
+      deliveries = _G.deliveries,
     }
   ]=])
 
@@ -339,16 +340,39 @@ T["tools"]["async batch delivers the consolidated result on completion"] = funct
   expect.equality(true, result.first.data:find("started in the background", 1, true) ~= nil)
   local batch_id = result.first.data:match("batch=(task_[%d_]+)")
 
-  expect.equality(result.delivery_count, 1, "completion must enqueue exactly one delivery")
+  -- Per-child async delivery: each completed child delivers its own
+  -- <subagent_result> block. The first child (explorer) is non-last (no
+  -- batch-complete line); the last child (analyzer) closes the batch.
+  expect.equality(result.delivery_count, 2, "completion must enqueue one delivery per child")
   expect.equality(result.delivery.batch_id, batch_id, "delivery must use the batch id from the marker")
+  local first, last = result.deliveries[1], result.deliveries[2]
   expect.equality(
     true,
-    result.delivery.result_text:find('<subagent_result agent="explorer"', 1, true) ~= nil,
-    "delivery must carry the consolidated result"
+    first.result_text:find('<subagent_result agent="explorer"', 1, true) ~= nil,
+    "first delivery must carry the explorer block"
   )
-  expect.equality(true, result.delivery.result_text:find('<subagent_result agent="analyzer"', 1, true) ~= nil)
-  expect.equality(true, result.delivery.result_text:find("2 succeeded", 1, true) ~= nil)
-  expect.equality(result.delivery.is_error, false, "an all-success batch must not be flagged as error")
+  expect.equality(
+    true,
+    first.result_text:find('<subagent_result agent="analyzer"', 1, true) == nil,
+    "first delivery must not carry the other child's block"
+  )
+  expect.equality(
+    true,
+    first.result_text:find("Batch complete", 1, true) == nil,
+    "the non-last child's delivery must not close the batch"
+  )
+  expect.equality(
+    true,
+    last.result_text:find('<subagent_result agent="analyzer"', 1, true) ~= nil,
+    "last delivery must carry the analyzer block"
+  )
+  expect.equality(
+    true,
+    last.result_text:find("Batch complete: 2 succeeded, 0 failed", 1, true) ~= nil,
+    "the last child's delivery must close the batch"
+  )
+  expect.equality(first.is_error, false, "an all-success batch must not be flagged as error")
+  expect.equality(last.is_error, false, "an all-success batch must not be flagged as error")
 end
 
 T["tools"]["async batch with zero spawned children delivers the spawn failure, not a marker"] = function()
@@ -461,6 +485,7 @@ T["tools"]["async batch with zero spawned children delivers the spawn failure, n
       first = calls[1],
       delivery_count = #_G.deliveries,
       delivery = _G.deliveries[1],
+      deliveries = _G.deliveries,
     }
   ]=])
 
@@ -471,18 +496,31 @@ T["tools"]["async batch with zero spawned children delivers the spawn failure, n
     result.first.data:find("0 subagent(s) started in the background", 1, true) ~= nil,
     "zero-spawned marker must state that 0 subagents started"
   )
+  -- Per-child async delivery: each failed spawn delivers its own error, and
+  -- execute() must NOT deliver again (that would double-deliver).
   expect.equality(
     result.delivery_count,
-    1,
-    "exactly one consolidated delivery (no double-delivery from on_task_complete + execute)"
+    2,
+    "one delivery per failed spawn (no double-delivery from on_task_complete + execute)"
   )
-  expect.equality(true, result.delivery.is_error == true, "zero-spawned delivery must be flagged as an error")
+  local first, last = result.deliveries[1], result.deliveries[2]
+  expect.equality(true, first.is_error == true, "zero-spawned delivery must be flagged as an error")
+  expect.equality(true, last.is_error == true, "last zero-spawned delivery must be flagged as an error")
   expect.equality(
     true,
-    result.delivery.result_text:find("Failed to spawn subagent", 1, true) ~= nil,
+    first.result_text:find("Failed to spawn subagent", 1, true) ~= nil,
     "zero-spawned delivery must carry the spawn failure text"
   )
-  expect.equality(true, result.delivery.result_text:find("2 failed", 1, true) ~= nil)
+  expect.equality(
+    true,
+    last.result_text:find("Failed to spawn subagent", 1, true) ~= nil,
+    "last zero-spawned delivery must carry the spawn failure text"
+  )
+  expect.equality(
+    true,
+    last.result_text:find("Batch complete: 0 succeeded, 2 failed", 1, true) ~= nil,
+    "the last delivery must close the batch with the failure counts"
+  )
 end
 
 T["tools"]["result is delivered immediately when the parent chat is idle"] = function()
