@@ -13,8 +13,11 @@ Author: bassamsdata | github.com/bassamsdata/hive.nvim
 local log = require("codecompanion.utils.log")
 local compat = require("hive.tools.compat")
 local subagent = require("hive.tools.subagent")
+-- Direct require (NOT via the subagent hub): tests mock the hub as a
+-- plain table without status_board, and the board only needs vim.api +
+-- the real hive.tools.subagent.{status,utils}.
+local status_board = require("hive.tools.subagent.status_board")
 
-local api = vim.api
 local fmt = string.format
 
 -- ============================================================================
@@ -56,9 +59,10 @@ local normalize_tasks
 ---@field child_augs table<number, number> Autocommand group IDs by child bufnr
 ---@field callback function Final callback when all complete
 ---@field start_time number Start time in hrtime nanoseconds
----@field ns_id number Namespace ID for extmarks
 ---@field batch_id string Unique id for this batch (async delivery re-keying + delivery tag)
 ---@field _async_delivery boolean? Deliver the result via the delivery queue instead of the blocking callback
+---@field _board_provider table Status-board provider section (registered in start_timer)
+---@field _board_registered boolean? True while the batch's section is on the parent's board
 local TaskBatch = {}
 TaskBatch.__index = TaskBatch
 
@@ -108,7 +112,26 @@ function TaskBatch.new(args)
   _batch_counter = _batch_counter + 1
   self.batch_id = fmt("task_%d_%d", vim.uv.hrtime(), _batch_counter)
   self._async_delivery = args.async_delivery == true
-  self.ns_id = api.nvim_create_namespace("codecompanion_task_" .. tostring(args.parent_chat.bufnr))
+  self._closed = false
+
+  -- Status-board provider section. The batch's block lives on the parent's
+  -- SHARED board (one namespace + one spinner timer per parent buffer), not
+  -- in its own namespace: previously two batches on the same parent created
+  -- namespaces with the same name and their timers cleared each other.
+  self._board_provider = {
+    is_active = function()
+      return not self._closed
+    end,
+    build_lines = function(spinner_char)
+      return self:build_child_lines(spinner_char)
+    end,
+    agent_icons = function()
+      return AGENT_ICONS
+    end,
+    progress = function()
+      return { done = #self.tasks - self.pending, total = #self.tasks }
+    end,
+  }
 
   -- Keyed by batch_id (not parent bufnr): async_delivery allows several
   -- concurrent batches on the same parent chat.
@@ -139,6 +162,9 @@ end
 ---Remove batch from active batches
 function TaskBatch:cleanup()
   _active_batches[self.batch_id] = nil
+  -- Belt and braces: even if the board section were ever left registered
+  -- (an unregister failure), it must not keep rendering for a dead batch.
+  self._closed = true
 end
 
 -- ============================================================================
@@ -205,26 +231,22 @@ end
 -- TaskBatch Methods - Status Display
 -- ============================================================================
 
----Build status text for all tasks
+---Child lines only: one section line per child (no block header/footer).
+---
+---Called by the parent's status board (as the batch's provider section) and
+---by build_status_text. Spawn failures (child_bufnr < 0) are skipped — they
+---deliver their own error, no status line is needed for them.
 ---@param spinner_char string
----@return string
-function TaskBatch:build_status_text(spinner_char)
+---@return string[]
+function TaskBatch:build_child_lines(spinner_char)
   local hierarchy = require("hive.agents.hierarchy")
   local utils = subagent.utils
 
-  local elapsed_ms = utils.get_elapsed_ms(self.start_time)
-  local elapsed_str = utils.format_duration(elapsed_ms)
-
-  local task_count = #self.tasks
-  local completed_count = task_count - self.pending
-  local header = task_count > 1
-      and fmt("─────── SubAgents (%d/%d) ───────", completed_count, task_count)
-    or "─────── SubAgent ───────"
-
-  local lines = { header }
+  local lines = {}
 
   for i, child_bufnr in ipairs(self.child_bufnrs) do
-    local session = hierarchy.get_session(child_bufnr)
+    if child_bufnr and child_bufnr < 0 then goto continue end
+    local session = child_bufnr and hierarchy.get_session(child_bufnr) or nil
     local task_def = self.tasks[i]
 
     if session then
@@ -274,7 +296,30 @@ function TaskBatch:build_status_text(spinner_char)
       table.insert(lines, fmt("  %s %s: %s", icon, utils.capitalize(task_def.subagent_type), task_def.description))
       table.insert(lines, fmt("    %s Starting...", spinner_char))
     end
+
+    ::continue::
   end
+
+  return lines
+end
+
+---Build status text for all tasks
+---@param spinner_char string
+---@return string
+function TaskBatch:build_status_text(spinner_char)
+  local utils = subagent.utils
+
+  local elapsed_ms = utils.get_elapsed_ms(self.start_time)
+  local elapsed_str = utils.format_duration(elapsed_ms)
+
+  local task_count = #self.tasks
+  local completed_count = task_count - self.pending
+  local header = task_count > 1
+      and fmt("─────── SubAgents (%d/%d) ───────", completed_count, task_count)
+    or "─────── SubAgent ───────"
+
+  local lines = { header }
+  vim.list_extend(lines, self:build_child_lines(spinner_char))
 
   table.insert(lines, fmt("  %s Total: %s", utils.STATUS_ICONS.timer, elapsed_str))
   table.insert(lines, "  " .. utils.KEYMAP_HINTS)
@@ -284,52 +329,33 @@ end
 
 ---Render status notification in parent chat buffer
 function TaskBatch:render_status()
-  if not self.parent_chat or not self.parent_chat.bufnr or not api.nvim_buf_is_valid(self.parent_chat.bufnr) then
-    return
-  end
-
-  -- Get current spinner frame
-  local spinner_idx = math.floor((vim.uv.hrtime() - self.start_time) / 100000000) % #subagent.utils.SPINNER_FRAMES + 1
-  local spinner_char = subagent.utils.SPINNER_FRAMES[spinner_idx]
-
-  local status_text = self:build_status_text(spinner_char)
-  subagent.status.render({
-    bufnr = self.parent_chat.bufnr,
-    ns_id = self.ns_id,
-    text = status_text,
-    icons = subagent.utils.STATUS_ICONS,
-    agent_icons = AGENT_ICONS,
-  })
-end
-
----Clear status notification from parent chat
-function TaskBatch:clear_status()
-  subagent.status.clear(self.parent_chat.bufnr, self.ns_id)
+  -- No direct callers in production anymore: the parent's shared status
+  -- board (one block per parent buffer) owns rendering. Kept as an
+  -- immediate-render entry point for tests/debugging.
+  status_board.render_now(self.parent_chat.bufnr)
 end
 
 -- ============================================================================
 -- TaskBatch Methods - Timer Management
 -- ============================================================================
 
----Start animation timer for batch status
+---Register the batch section on the parent's shared status board.
+---Idempotent: the board owns the single spinner timer per parent buffer
+---(previously every batch ran its own timer + namespace, and two batches
+---on one parent shared the same namespace name, so their ticks cleared
+---each other's blocks — flicker).
 function TaskBatch:start_timer()
-  if self.timer then return end
-
-  local batch = self
-  self.timer = subagent.utils.create_spinner_timer({
-    on_tick = function()
-      if not batch.parent_chat or not batch.parent_chat.bufnr then
-        batch:stop_timer()
-        return
-      end
-      batch:render_status()
-    end,
-  })
+  if self._board_registered then return end
+  status_board.register(self.batch_id, self.parent_chat.bufnr, self._board_provider)
+  self._board_registered = true
+  self.timer = true -- marker: started
 end
 
----Stop and cleanup batch timer
+---Stop and cleanup batch timer (remove the section from the parent board)
 function TaskBatch:stop_timer()
-  subagent.utils.safe_close_timer(self.timer)
+  if not self._board_registered then return end
+  status_board.unregister(self.batch_id, self.parent_chat.bufnr)
+  self._board_registered = false
   self.timer = nil
 end
 
@@ -554,10 +580,8 @@ function TaskBatch:on_task_complete(child_bufnr, task_index, status, data, tool_
     self:stop_timer()
     self:stop_all_child_timeout_timers()
 
-    subagent.status.clear_after_delay({
-      bufnr = self.parent_chat.bufnr,
-      ns_id = self.ns_id,
-    })
+    -- The board section is removed by stop_timer (unregister above); no
+    -- delayed namespace clearing needed — the board owns its lifecycle.
 
     if self._async_delivery then
       -- Non-blocking mode: the orchestrator was already released at dispatch.
