@@ -787,28 +787,20 @@ T["tools"]["status/timers are untouched in async mode"] = function()
   child.lua([[
     local config = require("hive.config")
     config.setup({ tools = { async_delivery = true } })
-
-    -- Flags on the mocked status module: the dispatch marker must not clear
-    -- the status, and completion must clear it (after delay) as before.
-    local sub = require("hive.tools.subagent")
-    _G.status_flags = { rendered = false, cleared = false, cleared_after_delay = false }
-    sub.status.render = function()
-      _G.status_flags.rendered = true
-    end
-    sub.status.clear = function()
-      _G.status_flags.cleared = true
-    end
-    sub.status.clear_after_delay = function()
-      _G.status_flags.cleared_after_delay = true
-    end
   ]])
   local result = child.lua([=[
     local api = vim.api
     local consult = require("hive.tools.consult")
+    -- The status block now lives on the parent's SHARED status board
+    -- (lua/hive/tools/subagent/status_board.lua): registration happens at
+    -- dispatch, and completion unregisters the section — tearing the whole
+    -- board down (clearing the namespace) when no provider is left.
+    local board = require("hive.tools.subagent.status_board")
     local calls = {}
 
+    local parent_bufnr = api.nvim_create_buf(false, true)
     consult.cmds[1]({
-      chat = { bufnr = api.nvim_create_buf(false, true) },
+      chat = { bufnr = parent_bufnr },
     }, {
       advisor_type = "sage",
       question = "Q?",
@@ -821,8 +813,7 @@ T["tools"]["status/timers are untouched in async mode"] = function()
     local id = calls[1].data:match("id=(consult_[%d_]+)")
 
     _G.after_dispatch = {
-      cleared = _G.status_flags.cleared,
-      cleared_after_delay = _G.status_flags.cleared_after_delay,
+      board_alive = board._boards[parent_bufnr] ~= nil,
     }
 
     _G.child_callbacks[_G.last_child_bufnr].on_done({ data = { bufnr = _G.last_child_bufnr } })
@@ -830,14 +821,16 @@ T["tools"]["status/timers are untouched in async mode"] = function()
     return {
       id = id,
       after_dispatch = _G.after_dispatch,
-      cleared = _G.status_flags.cleared,
-      cleared_after_delay = _G.status_flags.cleared_after_delay,
+      board_alive_after_done = board._boards[parent_bufnr] ~= nil,
     }
   ]=])
 
-  expect.equality(result.after_dispatch.cleared, false, "the dispatch marker must not clear the status")
-  expect.equality(result.after_dispatch.cleared_after_delay, false, "the dispatch marker must not clear-after-delay")
-  expect.equality(result.cleared_after_delay == true, true, "completion must still clear the status (after delay)")
+  expect.equality(result.after_dispatch.board_alive, true, "dispatch must register the consultation on the parent's status board")
+  expect.equality(
+    result.board_alive_after_done,
+    false,
+    "completion must remove the section and tear the (empty) board down"
+  )
 end
 
 return T
