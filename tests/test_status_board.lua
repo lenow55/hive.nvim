@@ -233,4 +233,308 @@ T["board"]["parent buffer deleted: render_now does not error and the board is dr
   )
 end
 
+-- ============================================================================
+-- Snapshot: completed children keep a stable line after hierarchy.remove
+-- ============================================================================
+--
+-- Drives the REAL task module with the mocked subagent runtime (same
+-- pattern as tests/test_async_task_delivery_grace.lua): fake child bufnrs
+-- 501/502, a real TaskBatch, manual on_done firing.
+
+T["snapshot"] = new_set()
+
+--- Inject the mocked subagent runtime (verbatim pattern from
+--- test_async_task_delivery_grace.lua: mocked hub, real hierarchy on fake
+--- bufnrs, capturing listeners).
+local function inject_mocked_runtime()
+  child.lua([=[
+    package.loaded["hive.tools.task"] = nil
+    package.loaded["hive.tools.subagent"] = nil
+    package.loaded["hive.tools.subagent.models"] = nil
+
+    local hierarchy = require("hive.agents.hierarchy")
+    hierarchy.clear()
+
+    package.loaded["hive.agents"] = {
+      get = function(_name)
+        return nil
+      end,
+      activate = function(_name, _chat, _opts)
+        return true
+      end,
+    }
+    package.loaded["hive.agents.hooks"] = {
+      load = function(_agent)
+        return {}
+      end,
+    }
+
+    local function make_timer()
+      return {
+        stop = function() end,
+        close = function() end,
+        is_closing = function()
+          return false
+        end,
+      }
+    end
+
+    local next_bufnr = 500
+    local lifecycle = {}
+
+    local function make_child_chat(bufnr)
+      local chat = {
+        bufnr = bufnr,
+        status = "success",
+        current_request = nil,
+        callbacks = {},
+        stop = function() end,
+        add_callback = function(self, event, callback)
+          self.callbacks[event] = self.callbacks[event] or {}
+          table.insert(self.callbacks[event], callback)
+          return self
+        end,
+        remove_callback = function(self, event, callback)
+          local list = self.callbacks[event]
+          if list then
+            for i = #list, 1, -1 do
+              if list[i] == callback then table.remove(list, i) end
+            end
+          end
+          return self
+        end,
+      }
+      return chat
+    end
+
+    lifecycle.spawn_child = function(args)
+      next_bufnr = next_bufnr + 1
+      local child_chat = make_child_chat(next_bufnr)
+      _G.mock_chats = _G.mock_chats or {}
+      _G.mock_chats[next_bufnr] = child_chat
+      hierarchy.create_session({
+        bufnr = next_bufnr,
+        parent_bufnr = args.parent_chat and args.parent_chat.bufnr,
+        agent_name = args.agent_name,
+        agent_type = "subagent",
+        description = args.description or "",
+        hidden = true,
+      })
+      hierarchy.start_timer(next_bufnr)
+      return child_chat, next_bufnr
+    end
+
+    lifecycle.setup_listeners = function(args)
+      local batch
+      local all_active = require("hive.tools.task")._all_active
+      for _, b in ipairs(all_active()) do
+        if b.child_chats[args.child_bufnr] then
+          batch = b
+        end
+      end
+      _G.spawned = _G.spawned or {}
+      _G.spawned[args.child_bufnr] = {
+        chat = _G.mock_chats and _G.mock_chats[args.child_bufnr],
+        callbacks = args.callbacks,
+        batch = batch,
+      }
+      return args.child_bufnr + 1000
+    end
+
+    lifecycle.cleanup_listeners = function() end
+
+    package.loaded["hive.tools.subagent"] = {
+      utils = {
+        SPINNER_FRAMES = { "-" },
+        STATUS_ICONS = {
+          pending = ".",
+          running = ">",
+          completed = "✓",
+          failed = "✗",
+          cancelled = "x",
+          timer = "t",
+          tools = "u",
+        },
+        IDLE_TIMEOUT_MS = 120000,
+        KEYMAP_HINTS = "]s next · [s prev · ]p parent",
+        capitalize = function(name)
+          return name:sub(1, 1):upper() .. name:sub(2)
+        end,
+        format_duration = function(_ms)
+          return "1.0s"
+        end,
+        get_elapsed_ms = function(_start)
+          return 1000
+        end,
+        create_spinner_timer = function(_args)
+          return make_timer()
+        end,
+        create_timeout_timer = function(_args)
+          return make_timer()
+        end,
+        safe_close_timer = function(timer)
+          if timer and not timer:is_closing() then
+            timer:stop()
+            timer:close()
+          end
+        end,
+        fire = function() end,
+        truncate = function(text, _max)
+          return text
+        end,
+      },
+      status = {
+        render = function() end,
+        clear = function() end,
+        clear_after_delay = function() end,
+      },
+      lifecycle = lifecycle,
+      messages = {
+        extract_result_with_tools = function(args)
+          return "Result from " .. tostring(args.child_bufnr), 1
+        end,
+      },
+    }
+
+    package.loaded["hive.tools.subagent.models"] = {
+      detect_suspicious_fast_completion = function(_args)
+        return false, nil
+      end,
+      get_model = function(_type)
+        return nil
+      end,
+      is_expensive_model = function(_adapter, _model)
+        return false
+      end,
+    }
+  ]=])
+end
+
+local function make_parent()
+  child.lua([=[
+    _G.test_parent = {
+      bufnr = vim.api.nvim_create_buf(false, true),
+      current_request = nil,
+      _compacting = false,
+      tool_orchestrator = nil,
+      buf_messages = {},
+      messages = {},
+      submitted = 0,
+      add_buf_message = function(self, data) table.insert(self.buf_messages, data) end,
+      add_message = function(self, data) table.insert(self.messages, data) end,
+      submit = function(self, _opts) self.submitted = self.submitted + 1 end,
+    }
+  ]=])
+end
+
+local function install_delivery_spy()
+  child.lua([=[
+    package.loaded["hive.tools.task"] = nil
+    package.loaded["hive.tools.subagent.delivery"] = {
+      request_delivery = function(chat, batch_id, result_text, is_error, opts)
+        local tag = string.format(opts and opts.tag_prefix or "[task_result batch=%s]", batch_id)
+        if is_error then tag = tag .. " [ERROR]" end
+        chat:add_buf_message({ role = "user", content = tag })
+        chat:add_message({ role = "user", content = string.format("%s\n%s", tag, result_text) })
+        chat:submit({ auto_submit = true })
+      end,
+    }
+  ]=])
+end
+
+--- Dispatch a two-task batch (agent_a + agent_b) against the mock parent.
+local function dispatch_batch(agent_a, agent_b)
+  make_parent()
+  local code = string.format(
+    [[
+    local task = require("hive.tools.task")
+    local calls = {}
+
+    task.cmds[1]({
+      chat = _G.test_parent,
+    }, {
+      tasks = {
+        { subagent_type = "%s", description = "First task", prompt = "do a" },
+        { subagent_type = "%s", description = "Second task", prompt = "do b" },
+      },
+    }, {
+      output_cb = function(res)
+        calls[#calls + 1] = res
+      end,
+    })
+
+    return {
+      dispatch = calls[1],
+      child_count = vim.tbl_count(_G.spawned),
+    }
+  ]],
+    agent_a,
+    agent_b
+  )
+  return child.lua(code)
+end
+
+--- Fire a child listener callback by child bufnr.
+local function fire_child(event, child_bufnr)
+  local code = string.format(
+    [[
+    local n = %d
+    local s = _G.spawned[n]
+    if s and s.callbacks["%s"] then
+      s.callbacks["%s"]({ data = { bufnr = n } })
+      return true
+    end
+    return false
+  ]],
+    child_bufnr,
+    event,
+    event
+  )
+  return child.lua(code)
+end
+
+local function batch_status_text(child_bufnr)
+  return child.lua(string.format([[
+    return _G.spawned[%d].batch:build_status_text("-")
+  ]], child_bufnr))
+end
+
+T["snapshot"]["completed child keeps its snapshot line after hierarchy.remove (no false Starting)"] = function()
+  inject_mocked_runtime()
+  install_delivery_spy()
+  child.lua([[
+    local config = require("hive.config")
+    config.setup({ tools = { async_delivery = true } })
+  ]])
+  local result = dispatch_batch("explorer", "analyzer")
+  expect.equality(result.child_count, 2, "two children must spawn")
+
+  -- Child 501 completes while child 502 is still running.
+  expect.equality(true, fire_child("on_done", 501), "on_done must fire for 501")
+  local before = batch_status_text(501)
+  expect.equality(
+    true,
+    before:find("Done", 1, true) ~= nil,
+    "a completed child must show a Done line while its session exists, got: " .. before
+  )
+
+  -- Simulate ChatClosed on the finished child: the core removes its
+  -- hierarchy session. The status block must keep a stable snapshot line
+  -- (completed/failed) instead of falling back to a false "Starting...".
+  child.lua([[
+    require("hive.agents.hierarchy").remove(501)
+  ]])
+  local after = batch_status_text(501)
+  expect.equality(
+    true,
+    after:find("Done", 1, true) ~= nil,
+    "the finished child must keep its snapshot Done line after hierarchy.remove, got: " .. after
+  )
+  expect.equality(
+    true,
+    after:find("Starting...", 1, true) == nil,
+    "a finished child must not regress to Starting... after its session is removed, got: " .. after
+  )
+end
+
 return T

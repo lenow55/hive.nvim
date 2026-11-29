@@ -83,6 +83,9 @@ TaskBatch.__index = TaskBatch
 ---@field grace_deadline number|nil Grace window deadline (hrtime nanoseconds)
 ---@field grace_timer uv.uv_timer_t|nil Grace window timer
 ---@field was_stopped boolean Whether this child was interrupted (stop/API error)
+---@field final_status string? Snapshot of the completion status ("success"/"error") — keeps the status line stable after the hierarchy session may be removed (ChatClosed)
+---@field final_tools number? Snapshot of the tools count at completion
+---@field final_duration_ms number? Snapshot of the child duration at completion
 
 ---@type table<string, TaskBatch>
 local _active_batches = {}
@@ -234,8 +237,11 @@ end
 ---Child lines only: one section line per child (no block header/footer).
 ---
 ---Called by the parent's status board (as the batch's provider section) and
----by build_status_text. Spawn failures (child_bufnr < 0) are skipped — they
----deliver their own error, no status line is needed for them.
+---by build_status_text. A finished child renders from its completion
+---snapshot first: the line stays stable (Done/Failed) until the whole batch
+---finishes, even after its hierarchy session is removed (ChatClosed).
+---Spawn failures (child_bufnr < 0) are skipped — they deliver their own
+---error, no status line is needed for them.
 ---@param spinner_char string
 ---@return string[]
 function TaskBatch:build_child_lines(spinner_char)
@@ -248,15 +254,36 @@ function TaskBatch:build_child_lines(spinner_char)
     if child_bufnr and child_bufnr < 0 then goto continue end
     local session = child_bufnr and hierarchy.get_session(child_bufnr) or nil
     local task_def = self.tasks[i]
+    local child_state = child_bufnr and self.child_states[child_bufnr] or nil
+    local snapshot_status = child_state and child_state.final_status
 
-    if session then
+    if snapshot_status then
+      -- Snapshot branch: the child already completed; render the result
+      -- regardless of whether the hierarchy session still exists (a
+      -- ChatClosed on a finished child removes the session and would
+      -- otherwise regress the line into the Starting... branch below).
+      local icon = get_agent_icon(task_def.subagent_type)
+      local display_name = utils.capitalize(task_def.subagent_type)
+      local status_icon
+      local status_text
+      if snapshot_status == "success" then
+        local duration_str =
+          child_state.final_duration_ms and utils.format_duration(child_state.final_duration_ms) or "—"
+        status_icon = utils.STATUS_ICONS.completed
+        status_text = fmt("Done (%d tools, %s)", child_state.final_tools or 0, duration_str)
+      else
+        status_icon = utils.STATUS_ICONS.failed
+        status_text = "Failed"
+      end
+      table.insert(lines, fmt("  %s %s: %s", icon, display_name, task_def.description))
+      table.insert(lines, fmt("    %s %s", status_icon, status_text))
+    elseif session then
       local icon = get_agent_icon(session.agent_name)
       local display_name = utils.capitalize(session.agent_name)
       local summary = hierarchy.get_tool_summary(child_bufnr)
       local status_icon
       local status_text
 
-      local child_state = self.child_states[child_bufnr]
       local in_grace = child_state and child_state.in_grace or false
 
       if in_grace then
@@ -560,6 +587,19 @@ function TaskBatch:on_task_complete(child_bufnr, task_index, status, data, tool_
     end
   end
   local tools_used = tool_count or (child_state and child_state.tool_count) or 0
+
+  -- Snapshot the result: the child's status line stays stable (Done/Failed)
+  -- even if its hierarchy session is removed (ChatClosed -> hierarchy.remove),
+  -- instead of falling back to a false "Starting..." line.
+  if child_state and child_bufnr and child_bufnr > 0 then
+    child_state.final_status = status
+    child_state.final_tools = tools_used
+    local hierarchy = require("hive.agents.hierarchy")
+    local session = hierarchy.get_session(child_bufnr)
+    if session and session.duration_ms then
+      child_state.final_duration_ms = session.duration_ms
+    end
+  end
 
   self.results[task_index] = {
     status = status,
