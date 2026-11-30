@@ -18,8 +18,11 @@ Author: bassamsdata | github.com/bassamsdata/hive.nvim
 local log = require("codecompanion.utils.log")
 local compat = require("hive.tools.compat")
 local subagent = require("hive.tools.subagent")
+-- Direct require (NOT via the subagent hub): tests mock the hub as a
+-- plain table without status_board, and the board only needs vim.api +
+-- the real hive.tools.subagent.{status,utils}.
+local status_board = require("hive.tools.subagent.status_board")
 
-local api = vim.api
 local fmt = string.format
 local uv = vim.uv
 
@@ -53,8 +56,7 @@ local SUSPICIOUS_FAST_MS = 2000
 ---@field child_chat table|nil Child chat reference
 ---@field start_time number Start time (hrtime nanoseconds)
 ---@field callback function|nil Completion callback
----@field timer uv.uv_timer_t|nil Animation timer
----@field ns_id number Namespace ID for extmarks
+---@field timer boolean|nil Marker: the consultation section is registered on the parent's status board
 ---@field tool_count number Number of tools executed
 ---@field current_tool string|nil Currently executing tool
 ---@field status "running"|"completed"|"failed"|"cancelled" Current status
@@ -62,10 +64,10 @@ local SUSPICIOUS_FAST_MS = 2000
 ---@field timeout_timer uv.uv_timer_t|nil Idle timeout timer
 ---@field aug number|nil Autocommand group ID
 ---@field completed boolean Whether consultation has completed
+---@field _board_registered boolean? True while this consultation's section is on the parent's status board
 ---@field _async_delivery boolean? True when this consultation uses non-blocking delivery
 ---@field advisor_info? { name: string, display_name: string, icon: string } Cached advisor display metadata
 ---@field agent_icons? string[] Cached icon list for highlight detection
----@field static_status_lines? string[] Cached static status lines (header + description)
 
 ---@type table<number, ConsultationState> Active consultations by parent bufnr
 local _active_consultations = {}
@@ -122,11 +124,10 @@ end
 local function rebuild_status_cache(state)
   local info = state.advisor_info or get_advisor_info(state.advisor_type)
   state.advisor_info = info
+  -- agent_icons feeds the board's highlight detection; the per-advisor
+  -- header/description are no longer rendered (the merged board shows one
+  -- shared header).
   state.agent_icons = { info.icon }
-  state.static_status_lines = {
-    fmt("─────── %s %s Consultation ───────", info.icon, info.display_name),
-    fmt("  %s %s", info.icon, state.description),
-  }
 end
 
 ---Build consultation prompt with context
@@ -159,18 +160,20 @@ end
 -- Status Display
 -- ============================================================================
 
----Build status text for a consultation
+---Body lines of the consultation's status section: only the status line.
+---Called by the parent's status board as this consultation's provider
+---section. The per-advisor header/description (static_status_lines) are
+---deliberately NOT included: the merged board renders one shared
+---"SubAgents (done/total)" header, and a per-section header would duplicate
+---it. rebuild_status_cache is still needed here for state.agent_icons.
 ---@param state ConsultationState
 ---@param spinner_char string
----@return string
-local function build_status_text(state, spinner_char)
+---@return string[]
+local function build_body_lines(state, spinner_char)
   local utils = subagent.utils
 
-  local elapsed_ms = utils.get_elapsed_ms(state.start_time)
-  local elapsed_str = utils.format_duration(elapsed_ms)
-
-  if not state.static_status_lines then rebuild_status_cache(state) end
-  local lines = { state.static_status_lines[1], state.static_status_lines[2] }
+  if not state.agent_icons then rebuild_status_cache(state) end
+  local lines = {}
 
   if state.status == "running" then
     local tool_info = state.tool_count > 0 and fmt(" | ToolCalls: %d", state.tool_count) or ""
@@ -188,57 +191,50 @@ local function build_status_text(state, spinner_char)
     table.insert(lines, fmt("  %s Cancelled", utils.STATUS_ICONS.cancelled))
   end
 
-  table.insert(lines, fmt("  %s %s", utils.STATUS_ICONS.timer, elapsed_str))
-  table.insert(lines, "  " .. utils.KEYMAP_HINTS)
-  table.insert(lines, "───────────────────────────────")
-
-  return table.concat(lines, "\n")
-end
-
----Render status notification in parent chat buffer
----@param state ConsultationState
-local function render_status(state)
-  if not state.parent_bufnr or not api.nvim_buf_is_valid(state.parent_bufnr) then return end
-
-  local spinner_idx = math.floor((uv.hrtime() - state.start_time) / 100000000) % #subagent.utils.SPINNER_FRAMES + 1
-  local spinner_char = subagent.utils.SPINNER_FRAMES[spinner_idx]
-  if not state.agent_icons or not state.static_status_lines then rebuild_status_cache(state) end
-
-  local status_text = build_status_text(state, spinner_char)
-  subagent.status.render({
-    bufnr = state.parent_bufnr,
-    ns_id = state.ns_id,
-    text = status_text,
-    icons = subagent.utils.STATUS_ICONS,
-    agent_icons = state.agent_icons,
-  })
+  return lines
 end
 
 -- ============================================================================
 -- Timer Management
 -- ============================================================================
 
----Start animation timer for consultation status
+---Build the status-board provider section for a consultation.
 ---@param state ConsultationState
-local function start_timer(state)
-  if state.timer then return end
-
-  state.timer = subagent.utils.create_spinner_timer({
-    on_tick = function()
-      if not state.parent_bufnr or not api.nvim_buf_is_valid(state.parent_bufnr) then
-        subagent.utils.safe_close_timer(state.timer)
-        state.timer = nil
-        return
-      end
-      render_status(state)
+local function make_provider(state)
+  return {
+    is_active = function()
+      return not state.completed
     end,
-  })
+    build_lines = function(spinner_char)
+      return build_body_lines(state, spinner_char)
+    end,
+    agent_icons = function()
+      return state.agent_icons or {}
+    end,
+    progress = function()
+      return { done = state.completed and 1 or 0, total = 1 }
+    end,
+  }
 end
 
----Stop animation timer
+---Register the consultation section on the parent's shared status board
+---(idempotent: a follow-up re-registered under the same id replaces the
+---section instead of starting a second timer/namespace).
+---@param state ConsultationState
+local function start_timer(state)
+  if state._board_registered then return end
+  status_board.register(state.id, state.parent_bufnr, make_provider(state))
+  state._board_registered = true
+  state.timer = true
+end
+
+---Stop the consultation's section on the parent board
 ---@param state ConsultationState
 local function stop_timer(state)
-  subagent.utils.safe_close_timer(state.timer)
+  if state._board_registered then
+    status_board.unregister(state.id, state.parent_bufnr)
+    state._board_registered = false
+  end
   state.timer = nil
 end
 
@@ -308,12 +304,10 @@ function complete_consultation(state, status, result)
   state.status = status == "success" and "completed" or "failed"
   state.result = result
   stop_timeout_timer(state)
+  -- stop_timer unregisters the board section: state.completed is already
+  -- true, so the provider is inactive and the section disappears (consult
+  -- has no batch — the result arrives as a [consult_result] message).
   stop_timer(state)
-
-  subagent.status.clear_after_delay({
-    bufnr = state.parent_bufnr,
-    ns_id = state.ns_id,
-  })
 
   local elapsed_ms = subagent.utils.get_elapsed_ms(state.start_time)
   local hierarchy = require("hive.agents.hierarchy")
@@ -548,7 +542,6 @@ local function execute_consultation(args, parent_chat, callback, async_delivery)
     start_time = uv.hrtime(),
     callback = callback,
     timer = nil,
-    ns_id = api.nvim_create_namespace("codecompanion_consult_" .. parent_chat.bufnr),
     tool_count = 0,
     current_tool = nil,
     status = "running",
@@ -580,8 +573,9 @@ local function execute_consultation(args, parent_chat, callback, async_delivery)
 
   if not child_chat or not child_bufnr then
     log:error("[Consult] Failed to create child chat")
+    -- stop_timer unregisters the board section (clearing the namespace if
+    -- this was the parent's last active provider).
     stop_timer(state)
-    subagent.status.clear(state.parent_bufnr, state.ns_id)
     state.status = "failed"
     _active_consultations[parent_chat.bufnr] = nil
     callback({
@@ -705,7 +699,9 @@ local function send_followup(state, message, callback)
   state.callback = callback
   state.start_time = uv.hrtime()
   state.tool_count = 0
-  state.ns_id = api.nvim_create_namespace("codecompanion_consult_followup_" .. state.parent_bufnr)
+  -- Same state.id: start_timer re-registers the same key — the board
+  -- replaces the (previously removed) section and the block comes back.
+  state._board_registered = false
 
   local info = get_advisor_info(state.advisor_type)
   state.description = fmt("Follow-up with %s", info.display_name)
