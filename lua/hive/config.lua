@@ -36,10 +36,8 @@ end
 ---@field agents Hive.AgentsConfig Agent system configuration
 ---@field skills Hive.SkillsConfig Skills system configuration
 ---@field sys_notify Hive.SysNotifyConfig System notification configuration
----@field context_lifecycle? ContextLifecycle.Config Context lifecycle management configuration
 ---@field context_pruning? table Context pruning configuration
 ---@field debug? Hive.DebugConfig Debug logging configuration
----@field twinchat? TwinchatConfig Twinchat configuration
 ---@field sessions? Hive.SessionConfig Session snapshot configuration
 
 ---@class Hive.SysNotifyConfig
@@ -69,18 +67,6 @@ end
 ---@class Hive.DebugConfig
 ---@field enabled boolean Write debug logs to file
 
----@class TwinchatConfig
----@field enabled boolean Enable twinchat feature
----@field threshold number Context percentage threshold (0-100) to trigger spawn
----@field min_messages number Minimum messages before monitoring
----@field cooldown_seconds number Seconds between twinchat spawns for same chat
----@field model_type "small"|"big" Model type for twin chats
----@field inherit_messages number Number of recent messages to inherit (0 = all, -1 = none)
----@field auto_prune boolean Auto-prune parent chat after spawning
----@field notify boolean Notify user when twin chat is spawned
----@field system_prompt string|fun(info: TwinchatThresholdInfo): string System prompt for twin chat
----@field prompt_template string|fun(info: TwinchatThresholdInfo): string Prompt template for twin chat
-
 ---@class Hive.SessionConfig
 ---@field enabled boolean Enable chat session snapshots
 ---@field autosave { enabled: boolean, on_done: boolean, on_close: boolean }
@@ -95,8 +81,6 @@ M.defaults = {
     agents = { enabled = true },
     skills = { enabled = true },
     context_pruning = { enabled = true },
-    context_lifecycle = { enabled = true },
-    twinchat = { enabled = false },
     sessions = { enabled = true },
   },
 
@@ -277,39 +261,6 @@ M.defaults = {
     protected_tools = { "prune", "task", "todowrite", "todoread", "consult", "ask_user", "swarm", "team" },
     min_tokens = 5000, -- Only inject prunable list when total prunable tokens ≥ this
     delta_tokens = 3000, -- Only re-inject when prunable tokens changed by ≥ this since last injection
-  },
-
-  context_lifecycle = {
-    enabled = true,
-    context_window_tokens = nil, -- nil = auto-detect from adapter/model, number = explicit override
-    nudge_start = 50, -- Soft nudge to prune
-    nudge_strong = 60, -- Strong nudge to prune
-    compact_threshold = 75, -- Auto-compact at 75%
-    reset_threshold = 90, -- Context reset at 90%
-    min_messages = 4, -- Minimum messages before any layer activates
-    notify = true, -- Notify user on compaction
-    compaction = {
-      recent_budget = 20000, -- Token budget for recent messages
-      preserve_last_assistant = false, -- Keep last assistant message
-      compaction_model = nil, -- nil = same adapter, "adapter/model" = override
-      notify = true,
-      max_compactions = 3, -- Warn after this many compactions
-      compaction_prompt = nil, -- nil = default prompt
-      summary_prefix = nil, -- nil = default prefix
-    },
-  },
-
-  twinchat = {
-    enabled = true,
-    threshold = 75, -- Spawn twinchat at 75% context window
-    min_messages = 4, -- Minimum messages before monitoring
-    cooldown_seconds = 300, -- 5 minutes between spawns
-    model_type = "small", -- Use small model for twin chats
-    inherit_messages = 10, -- Inherit last 10 messages
-    auto_prune = false, -- Don't auto-prune parent
-    notify = true, -- Notify user on spawn
-    system_prompt = nil, -- Use default
-    prompt_template = nil, -- Use default
   },
 
   sessions = {

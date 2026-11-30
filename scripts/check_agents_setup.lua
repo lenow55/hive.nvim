@@ -110,8 +110,6 @@ require("hive").setup({
   },
   tools = { enabled = false },
   sessions = { enabled = false },
-  twinchat = { enabled = false },
-  context_lifecycle = { enabled = false },
   context_pruning = { enabled = false },
   spinner = { enabled = false },
   sys_notify = { enabled = false },

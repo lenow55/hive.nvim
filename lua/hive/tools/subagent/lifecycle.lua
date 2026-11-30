@@ -126,7 +126,7 @@ function M.create_child_chat(args)
   if params then chat_opts.params = params end
 
   -- Register the agent's frontmatter hooks as chat callbacks (silent no-op
-  -- when no agent name is given, as with swarm/team/twinchat spawns).
+  -- when no agent name is given, as with swarm/team spawns).
   if args.agent_name then
     local ok, agents = pcall(require, "hive.agents")
     if ok then

@@ -199,9 +199,8 @@ end
 ---Build the <prunable-tools> XML string
 ---@param messages table[]
 ---@param bufnr number
----@param eval? ContextLifecycle.Evaluation Optional evaluation for nudge injection
 ---@return string
-function PruningManager:build_prunable_list(messages, bufnr, eval)
+function PruningManager:build_prunable_list(messages, bufnr)
   local entries = self:scan_messages(messages, bufnr)
   if #entries == 0 then return "" end
 
@@ -210,38 +209,13 @@ function PruningManager:build_prunable_list(messages, bufnr, eval)
     table.insert(lines, string.format("%d: %s (~%d tokens)", entry.numeric_id, entry.description, entry.token_estimate))
   end
 
-  local utilization = ""
-  if eval and eval.context_window and eval.context_window > 0 then
-    utilization = string.format(
-      "\nContext: %dk / %dk tokens (%d%% used)",
-      math.floor(eval.estimated_tokens / 1000),
-      math.floor(eval.context_window / 1000),
-      math.floor(eval.percentage)
-    )
-  end
-
-  local nudge = ""
-  if eval and eval.urgency == "medium" then
-    nudge = string.format(
-      "\n⚠ Context window at %d%% (%dk/%dk tokens). Strongly recommend pruning large tool outputs to maintain conversation quality.",
-      math.floor(eval.percentage),
-      math.floor(eval.estimated_tokens / 1000),
-      math.floor(eval.context_window / 1000)
-    )
-  elseif eval and eval.urgency == "low" then
-    nudge = string.format(
-      "\nContext is at %d%%. Consider pruning tool outputs you no longer need.",
-      math.floor(eval.percentage)
-    )
-  end
-
   return string.format(
     [[<prunable-tools>
 The following tool outputs are in your context and eligible for pruning. Reference by numeric ID.
 %s
 </prunable-tools>]],
     table.concat(lines, "\n")
-  ) .. utilization .. nudge
+  )
 end
 
 ---Execute pruning: map numeric IDs to call_ids, mutate messages in-place
@@ -313,9 +287,8 @@ end
 ---Inserts before the last tool-message run so adapters (Copilot) that inspect
 ---messages[#messages].role still see "tool" at the tail during agentic loops.
 ---@param chat table The chat object
----@param eval? ContextLifecycle.Evaluation Optional evaluation for nudge injection
 ---@param opts? { force?: boolean } force=true bypasses thresholds (used after prune execution)
-function PruningManager:update_prunable_message(chat, eval, opts)
+function PruningManager:update_prunable_message(chat, opts)
   opts = opts or {}
   local messages = chat.messages
   local bufnr = chat.bufnr
@@ -342,7 +315,7 @@ function PruningManager:update_prunable_message(chat, eval, opts)
     return
   end
 
-  local prunable_list = self:build_prunable_list(messages, bufnr, eval)
+  local prunable_list = self:build_prunable_list(messages, bufnr)
 
   local TAIL_WINDOW = 15
   local search_start = math.max(1, #messages - TAIL_WINDOW)
@@ -387,10 +360,6 @@ function PruningManager:setup_events()
       local bufnr = event.data and event.data.bufnr
       if not bufnr then return end
       _debug(string.format("event: %s bufnr=%d", event.match, bufnr))
-
-      -- Skip if context lifecycle manager is active (it handles prunable updates with nudges)
-      local cl_ok, context_lifecycle = pcall(require, "hive.context_lifecycle")
-      if cl_ok and context_lifecycle.instance and context_lifecycle.instance() then return end
 
       local h_ok, hierarchy = pcall(require, "hive.agents.hierarchy")
       if h_ok and hierarchy.get_session then

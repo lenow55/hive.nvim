@@ -48,30 +48,6 @@ local function build_content(chat)
   ins(lines, fmt(" Prunable Tool Outputs (%d entries)", #entries))
   ins(highlights, { #lines - 1, 0, #lines[#lines], "Title" })
 
-  local cl_ok, context_lifecycle = pcall(require, "hive.context_lifecycle")
-  local eval = cl_ok and context_lifecycle.evaluate_now and context_lifecycle.evaluate_now(chat)
-  if eval and eval.context_window and eval.context_window > 0 then
-    local pct_str = fmt("%d%%", math.floor(eval.percentage))
-    local ctx_line = fmt(
-      " Context: %dk / %dk tokens (%s used)",
-      math.floor(eval.estimated_tokens / 1000),
-      math.floor(eval.context_window / 1000),
-      pct_str
-    )
-    ins(lines, ctx_line)
-    local hl_group = "DiagnosticOk"
-    if eval.urgency == "critical" then
-      hl_group = "DiagnosticError"
-    elseif eval.urgency == "high" then
-      hl_group = "DiagnosticError"
-    elseif eval.urgency == "medium" then
-      hl_group = "DiagnosticWarn"
-    elseif eval.urgency == "low" then
-      hl_group = "DiagnosticInfo"
-    end
-    ins(highlights, { #lines - 1, 0, #lines[#lines], hl_group })
-  end
-
   ins(lines, string.rep("─", 60))
   ins(highlights, { #lines - 1, 0, #lines[#lines], "Comment" })
   ins(lines, "")

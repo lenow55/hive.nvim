@@ -32,7 +32,6 @@ export default defineConfig({
           items: [
             { text: "Agents", link: "/guide/agents" },
             { text: "Tools", link: "/guide/tools" },
-            { text: "Context Lifecycle", link: "/guide/context-lifecycle" },
             { text: "Subagents", link: "/guide/subagents" },
           ],
         },

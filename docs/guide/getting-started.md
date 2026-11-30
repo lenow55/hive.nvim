@@ -92,5 +92,4 @@ A typical workflow looks like:
 
 - [Agents](/guide/agents) — Understand the agent system
 - [Tools](/guide/tools) — See what tools are available
-- [Context Lifecycle](/guide/context-lifecycle) — How long sessions are managed
 - [Configuration](/reference/config) — Customize everything

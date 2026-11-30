@@ -31,8 +31,6 @@ Hive is configured through CodeCompanion's extension system:
     agents = { enabled = true },
     skills = { enabled = true },
     context_pruning = { enabled = false },
-    context_lifecycle = { enabled = true },
-    twinchat = { enabled = false },
   },
 
   agents = {
@@ -70,14 +68,6 @@ Hive is configured through CodeCompanion's extension system:
     todowrite = { enabled = true },
     todoread = { enabled = true },
     swarm = { enabled = true },
-  },
-
-  context_lifecycle = {
-    enabled = true,
-    nudge_start = 50,
-    nudge_strong = 60,
-    compact_threshold = 75,
-    reset_threshold = 90,
   },
 }
 ```
@@ -127,7 +117,7 @@ Disable individual tools or modules:
 ```lua
 {
   modules = {
-    context_lifecycle = { enabled = false },
+    context_pruning = { enabled = false },
   },
   tools = {
     swarm = { enabled = false },

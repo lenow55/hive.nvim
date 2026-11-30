@@ -1,6 +1,6 @@
 # Hive.nvim
 
-A multi-agent system for Neovim with parallel subagent orchestration, context lifecycle management, and extended tooling, built on [codecompanion.nvim](https://github.com/olimorris/codecompanion.nvim) for long-running, autonomous coding workflows.
+A multi-agent system for Neovim with parallel subagent orchestration and extended tooling, built on [codecompanion.nvim](https://github.com/olimorris/codecompanion.nvim) for long-running, autonomous coding workflows.
 
 
 
@@ -17,7 +17,7 @@ Requires Neovim >= 0.11 and a working codecompanion.nvim installation.
 ## Features
 
 - **Multi-agent system** — role-based agents (build, plan) with tool isolation, parallel subagent delegation, and expert advisor consultations
-- **Context lifecycle** — automatic context window management with nudge, compaction, and reset layers to sustain long-running sessions
+- **Context management** — a `prune` tool for the agent to reclaim context, on top of CodeCompanion's built-in compaction and context editing
 - **Extended tools** — diagnostics, task delegation, consult, ask_user, command runner, pruning, todo tracking, directory listing, skills, and swarm orchestration
 - **Extra adapters** — Groq, Cerebras, OpenRouter
 - **Spinner and notifications** for long-running operations
@@ -186,7 +186,7 @@ Interactive question forms rendered in a floating window. Supports free-text inp
 
 ### prune
 
-Context management tool. Removes tool outputs from the conversation to free up context window space. Works with the context lifecycle system to surface prunable outputs and their token costs.
+Context management tool. Removes tool outputs from the conversation to free up context window space. The agent is shown a `<prunable-tools>` list of removable outputs (with estimated token cost) and prunes by ID when it no longer needs them.
 
 ### todowrite / todoread
 
@@ -206,32 +206,15 @@ Orchestrates multiple persistent worker agents operating in parallel on a shared
 
 <!-- Screenshot: swarm workers operating in parallel -->
 
-## Context Lifecycle
+## Context Management
 
-Manages context window utilization across three layers:
+Long-session context management is handled by CodeCompanion's built-in `context_management`:
 
-1. **Nudge (50-60%)** -- injects messages encouraging the LLM to prune tool outputs it no longer needs
-2. **Compaction (75%)** -- automatically summarizes conversation history and rebuilds messages to free space
-3. **Reset (90%)** -- aggressive compaction to prevent context overflow
+- **Editing** (at 65% of the context window) clears aged tool results, keeping the last few cycles.
+- **Compaction** (at 85%) replaces the conversation history with an LLM-generated summary, preserving system messages, rules, and recent context.
+- A manual `/compact` slash command triggers compaction on demand.
 
-The system tracks token usage, detects when thresholds are crossed, and acts automatically. A prunable-tools list is injected into the conversation showing which tool outputs can be pruned and their estimated token cost.
-
-To disable the entire context lifecycle system:
-
-```lua
-modules = {
-  context_lifecycle = { enabled = false },
-}
-```
-
-To keep compaction but disable nudges, set the nudge thresholds above 100:
-
-```lua
-context_lifecycle = {
-  nudge_start = 101,
-  nudge_strong = 101,
-}
-```
+Tune these under `interactions.chat.opts.context_management` in your CodeCompanion config. Hive's `prune` tool remains available so the agent can proactively remove tool outputs it no longer needs.
 
 ## Adapters
 
@@ -275,8 +258,6 @@ Full default configuration:
     agents = { enabled = true },
     skills = { enabled = true },
     context_pruning = { enabled = false },
-    context_lifecycle = { enabled = true },
-    twinchat = { enabled = false },
   },
 
   agents = {
@@ -313,21 +294,6 @@ Full default configuration:
         auto_allow_patterns = {},
         always_confirm_patterns = {},
       },
-    },
-  },
-
-  context_lifecycle = {
-    enabled = true,
-    context_window_tokens = nil,
-    nudge_start = 50,
-    nudge_strong = 60,
-    compact_threshold = 75,
-    reset_threshold = 90,
-    min_messages = 4,
-    notify = true,
-    compaction = {
-      recent_budget = 20000,
-      preserve_last_assistant = true,
     },
   },
 

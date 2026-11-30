@@ -4,7 +4,7 @@ layout: home
 hero:
   name: Hive
   text: Multi-agent orchestration for Neovim
-  tagline: Built on CodeCompanion.nvim, Hive adds structured agents, explicit delegation, context lifecycle management, and extended tooling for long coding workflows.
+  tagline: Built on CodeCompanion.nvim, Hive adds structured agents, explicit delegation, and extended tooling for long coding workflows.
   actions:
     - theme: brand
       text: Get Started
@@ -21,8 +21,8 @@ features:
     title: Parallel Subagents
     details: Delegate exploration, analysis, and research to focused subagents when you explicitly ask for parallel help.
   - icon: 🧠
-    title: Context Lifecycle
-    details: Automatic context window management with nudge, compaction, and reset layers to sustain long-running sessions.
+    title: Context Management
+    details: A prune tool lets the agent reclaim space, on top of CodeCompanion's built-in compaction and context editing for long sessions.
   - icon: 🛠️
     title: Extended Tooling
     details: Diagnostics, task delegation, expert consultation, interactive forms, todo tracking, pruning, swarm orchestration, and more.
