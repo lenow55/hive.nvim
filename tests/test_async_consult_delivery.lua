@@ -781,7 +781,7 @@ T["tools"]["blocking mode (async_delivery off) keeps the 1:1 blocking behavior"]
   expect.equality(result.deliveries, 0, "blocking mode must never use the delivery queue")
 end
 
-T["tools"]["status/timers are untouched in async mode"] = function()
+T["tools"]["status board registers on dispatch and tears down on completion (async mode)"] = function()
   inject_mocked_runtime()
   install_delivery_spy()
   child.lua([[

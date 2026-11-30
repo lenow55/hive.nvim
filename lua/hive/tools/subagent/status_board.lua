@@ -38,10 +38,22 @@ local M = {}
 ---@field timer uv.uv_timer_t The single spinner timer of the board
 ---@field epoch number Board creation time (hrtime nanoseconds)
 ---@field providers table[] Providers in insertion order
----@field index table<string, number> key -> position in providers
+---@field keys string[] Provider keys, in lockstep with providers (same order, same length)
 
 ---@type table<number, StatusBoard>
 local _boards = {}
+
+---Position of key in keys, or nil. (table.find is Lua 5.4-only; Neovim
+---runs LuaJIT 2.1.)
+---@param keys string[]
+---@param key string
+---@return number|nil
+local function find_key(keys, key)
+  for i, k in ipairs(keys) do
+    if k == key then return i end
+  end
+  return nil
+end
 
 ---Build the merged block for a board.
 ---Idempotent: reads providers only, never mutates them.
@@ -127,10 +139,13 @@ local function remove_provider(parent_bufnr, key)
   local board = _boards[parent_bufnr]
   if not board then return end
 
-  local pos = board.index[key]
+  -- Remove by key: providers/keys stay in lockstep, so table.remove cannot
+  -- strand shifted entries (a key->pos map goes stale after removals and
+  -- would delete the WRONG provider's section).
+  local pos = find_key(board.keys, key)
   if pos then
     table.remove(board.providers, pos)
-    board.index[key] = nil
+    table.remove(board.keys, pos)
   end
 
   if #board.providers == 0 then
@@ -173,17 +188,17 @@ function M.register(key, parent_bufnr, provider)
         end,
       }),
       providers = {},
-      index = {},
+      keys = {},
     }
     _boards[parent_bufnr] = board
   end
 
-  local pos = board.index[key]
+  local pos = find_key(board.keys, key)
   if pos then
     board.providers[pos] = provider -- idempotent: replace in place
   else
     table.insert(board.providers, provider)
-    board.index[key] = #board.providers
+    table.insert(board.keys, key)
   end
 
   M.render_now(parent_bufnr)

@@ -68,7 +68,6 @@ local SUSPICIOUS_FAST_MS = 2000
 ---@field _async_delivery boolean? True when this consultation uses non-blocking delivery
 ---@field advisor_info? { name: string, display_name: string, icon: string } Cached advisor display metadata
 ---@field agent_icons? string[] Cached icon list for highlight detection
----@field static_status_lines? string[] Cached static status lines (header + description)
 
 ---@type table<number, ConsultationState> Active consultations by parent bufnr
 local _active_consultations = {}
@@ -125,11 +124,10 @@ end
 local function rebuild_status_cache(state)
   local info = state.advisor_info or get_advisor_info(state.advisor_type)
   state.advisor_info = info
+  -- agent_icons feeds the board's highlight detection; the per-advisor
+  -- header/description are no longer rendered (the merged board shows one
+  -- shared header).
   state.agent_icons = { info.icon }
-  state.static_status_lines = {
-    fmt("─────── %s %s Consultation ───────", info.icon, info.display_name),
-    fmt("  %s %s", info.icon, state.description),
-  }
 end
 
 ---Build consultation prompt with context
@@ -162,17 +160,20 @@ end
 -- Status Display
 -- ============================================================================
 
----Body lines of the consultation's status block: header + description +
----the status line. Called by the parent's status board as this
----consultation's provider section.
+---Body lines of the consultation's status section: only the status line.
+---Called by the parent's status board as this consultation's provider
+---section. The per-advisor header/description (static_status_lines) are
+---deliberately NOT included: the merged board renders one shared
+---"SubAgents (done/total)" header, and a per-section header would duplicate
+---it. rebuild_status_cache is still needed here for state.agent_icons.
 ---@param state ConsultationState
 ---@param spinner_char string
 ---@return string[]
 local function build_body_lines(state, spinner_char)
   local utils = subagent.utils
 
-  if not state.static_status_lines then rebuild_status_cache(state) end
-  local lines = { state.static_status_lines[1], state.static_status_lines[2] }
+  if not state.agent_icons then rebuild_status_cache(state) end
+  local lines = {}
 
   if state.status == "running" then
     local tool_info = state.tool_count > 0 and fmt(" | ToolCalls: %d", state.tool_count) or ""

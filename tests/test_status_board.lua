@@ -178,6 +178,43 @@ T["board"]["unregister(last): namespace cleared and the board is dropped"] = fun
   )
 end
 
+T["board"]["regression: unregistering a first/middle provider keeps the others and tears down on the last one"] = function()
+  local parent = new_parent()
+  register("A", parent, "_G.make_provider({ 'alpha running' })")
+  register("B", parent, "_G.make_provider({ 'beta running' })")
+  register("C", parent, "_G.make_provider({ 'gamma running' })")
+
+  -- Unregister the FIRST provider: B and C must survive with their sections.
+  unregister("A", parent)
+  render_now(parent)
+  local text = join(board_lines(parent))
+  expect.equality(true, text:find("alpha", 1, true) == nil, "provider A must be gone, got: " .. text)
+  expect.equality(true, text:find("beta running", 1, true) ~= nil, "provider B must survive a first-provider removal, got: " .. text)
+  expect.equality(true, text:find("gamma running", 1, true) ~= nil, "provider C must survive a first-provider removal, got: " .. text)
+
+  -- Unregister a MIDDLE provider: the last one must NOT be evicted (a
+  -- stale key->pos map would remove C here).
+  unregister("B", parent)
+  render_now(parent)
+  text = join(board_lines(parent))
+  expect.equality(true, text:find("beta", 1, true) == nil, "provider B must be gone, got: " .. text)
+  expect.equality(
+    true,
+    text:find("gamma running", 1, true) ~= nil,
+    "removing a middle provider must not evict the following one, got: " .. text
+  )
+
+  -- Unregister the last one: the board must tear down (timer + namespace).
+  unregister("C", parent)
+  local bl = board_lines(parent)
+  expect.equality(true, bl == nil, "extmarks must be empty after the last unregister")
+  expect.equality(
+    true,
+    child.lua_get(string.format("require('hive.tools.subagent.status_board')._boards[%d] == nil", parent)),
+    "the board must be removed once no providers remain"
+  )
+end
+
 T["board"]["inactive provider: no lines rendered and its progress excluded from the header"] = function()
   local parent = new_parent()
   register("A", parent, "_G.make_provider({ 'alpha finished' }, { active = false, done = 1, total = 1 })")

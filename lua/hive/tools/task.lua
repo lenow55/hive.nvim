@@ -51,7 +51,7 @@ local normalize_tasks
 ---@field tasks table[] Task definitions
 ---@field results table<number, TaskResult>
 ---@field pending number Count of pending tasks
----@field timer uv.uv_timer_t|nil Animation timer
+---@field timer boolean|nil Marker: the batch section is registered on the parent's status board
 ---@field parent_chat table Parent chat reference
 ---@field child_bufnrs number[] All child buffer numbers
 ---@field child_chats table<number, table> Child chat references by bufnr
@@ -86,6 +86,7 @@ TaskBatch.__index = TaskBatch
 ---@field final_status string? Snapshot of the completion status ("success"/"error") — keeps the status line stable after the hierarchy session may be removed (ChatClosed)
 ---@field final_tools number? Snapshot of the tools count at completion
 ---@field final_duration_ms number? Snapshot of the child duration at completion
+---@field final_session_status string? Snapshot of the hierarchy terminal status ("cancelled" is rendered distinctly from a failure)
 
 ---@type table<string, TaskBatch>
 local _active_batches = {}
@@ -271,6 +272,9 @@ function TaskBatch:build_child_lines(spinner_char)
           child_state.final_duration_ms and utils.format_duration(child_state.final_duration_ms) or "—"
         status_icon = utils.STATUS_ICONS.completed
         status_text = fmt("Done (%d tools, %s)", child_state.final_tools or 0, duration_str)
+      elseif child_state.final_session_status == "cancelled" then
+        status_icon = utils.STATUS_ICONS.cancelled
+        status_text = "Cancelled"
       else
         status_icon = utils.STATUS_ICONS.failed
         status_text = "Failed"
@@ -588,16 +592,19 @@ function TaskBatch:on_task_complete(child_bufnr, task_index, status, data, tool_
   end
   local tools_used = tool_count or (child_state and child_state.tool_count) or 0
 
-  -- Snapshot the result: the child's status line stays stable (Done/Failed)
-  -- even if its hierarchy session is removed (ChatClosed -> hierarchy.remove),
-  -- instead of falling back to a false "Starting..." line.
+  -- Snapshot the result: the child's status line stays stable (Done/Failed/
+  -- Cancelled) even if its hierarchy session is removed (ChatClosed ->
+  -- hierarchy.remove), instead of falling back to a false "Starting..." line.
   if child_state and child_bufnr and child_bufnr > 0 then
     child_state.final_status = status
     child_state.final_tools = tools_used
     local hierarchy = require("hive.agents.hierarchy")
     local session = hierarchy.get_session(child_bufnr)
-    if session and session.duration_ms then
-      child_state.final_duration_ms = session.duration_ms
+    if session then
+      -- Keep the user-visible terminal status ("cancelled" is distinct from
+      -- a failure; delivery still uses the two-valued `status`).
+      if session.status then child_state.final_session_status = session.status end
+      if session.duration_ms then child_state.final_duration_ms = session.duration_ms end
     end
   end
 
