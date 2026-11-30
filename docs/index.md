@@ -20,10 +20,7 @@ features:
   - icon: 🔀
     title: Parallel Subagents
     details: Delegate exploration, analysis, and research to focused subagents when you explicitly ask for parallel help.
-  - icon: 🧠
-    title: Context Management
-    details: A prune tool lets the agent reclaim space, on top of CodeCompanion's built-in compaction and context editing for long sessions.
   - icon: 🛠️
     title: Extended Tooling
-    details: Diagnostics, task delegation, expert consultation, interactive forms, todo tracking, pruning, swarm orchestration, and more.
+    details: Diagnostics, task delegation, expert consultation, interactive forms, todo tracking, swarm orchestration, and more.
 ---

@@ -36,7 +36,6 @@ All keymaps are configurable through `agents.keymap` in the [config](/reference/
 
 | Keymap | Name | Description |
 |--------|------|-------------|
-| `gP` / `]P` | `prunable_viewer` | Show prunable context |
 | `]?` | `hive_keymap_help` | Hive keymap reference |
 
 ## Agent Manager Keymaps
@@ -86,4 +85,4 @@ agents = {
 }
 ```
 
-Keymaps with `g` prefixes (like `gA`, `gP`) are independent of the prefix setting. Override them individually if needed.
+Keymaps with `g` prefixes (like `gA`) are independent of the prefix setting. Override them individually if needed.

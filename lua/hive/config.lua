@@ -22,7 +22,6 @@ local function _default_keymaps(p)
     todo_split       = { modes = { n = p .. "t" }, desc               = "Toggle split task list" },
     toggle_ask_user  = { modes = { n = { "gH",     p .. "q" } }, desc = "Toggle ask_user form" },
     subagent_model   = { modes = { n = { "gm",     p .. "m" } }, desc = "Set subagent model" },
-    prunable_viewer  = { modes = { n = { "gP",     p .. "P" } }, desc = "Show prunable context" },
     hive_keymap_help = { modes = { n = p .. "?" }, desc               = "Hive keymap reference" },
     -- stylua: ignore end
   }
@@ -36,9 +35,7 @@ end
 ---@field agents Hive.AgentsConfig Agent system configuration
 ---@field skills Hive.SkillsConfig Skills system configuration
 ---@field sys_notify Hive.SysNotifyConfig System notification configuration
----@field context_pruning? table Context pruning configuration
 ---@field debug? Hive.DebugConfig Debug logging configuration
----@field sessions? Hive.SessionConfig Session snapshot configuration
 
 ---@class Hive.SysNotifyConfig
 ---@field enabled boolean Enable system notifications
@@ -67,10 +64,6 @@ end
 ---@class Hive.DebugConfig
 ---@field enabled boolean Write debug logs to file
 
----@class Hive.SessionConfig
----@field enabled boolean Enable chat session snapshots
----@field autosave { enabled: boolean, on_done: boolean, on_close: boolean }
-
 ---@type Hive.Config
 M.defaults = {
   modules = {
@@ -80,8 +73,6 @@ M.defaults = {
     tools = { enabled = true },
     agents = { enabled = true },
     skills = { enabled = true },
-    context_pruning = { enabled = true },
-    sessions = { enabled = true },
   },
 
   debug = {
@@ -166,7 +157,6 @@ M.defaults = {
         show_spinner = true,
       },
     },
-    prune = { enabled = true },
     -- [[ Swarm Tools ]]
     swarm = { enabled = true },
     claim_task = { enabled = true },
@@ -255,21 +245,6 @@ M.defaults = {
     scan_to_git_root = true,
     -- Scan subdirectories recursively (opt-in)
     recursive = false,
-  },
-
-  context_pruning = {
-    protected_tools = { "prune", "task", "todowrite", "todoread", "consult", "ask_user", "swarm", "team" },
-    min_tokens = 5000, -- Only inject prunable list when total prunable tokens ≥ this
-    delta_tokens = 3000, -- Only re-inject when prunable tokens changed by ≥ this since last injection
-  },
-
-  sessions = {
-    enabled = true,
-    autosave = {
-      enabled = true,
-      on_done = true,
-      on_close = true,
-    },
   },
 }
 

@@ -62,10 +62,6 @@ Track progress on multi-step tasks. Agents create task lists and update them as 
 
 Press `]T` to view the task list in a floating window, or `]t` to toggle a split view.
 
-### prune
-
-Remove tool outputs from the agent's context to free space. Used proactively to manage long sessions.
-
 ### list_directory
 
 List directory contents with type indicators and optional depth/pattern filtering.

@@ -20,7 +20,6 @@ local HIVE_KEYMAP_NAMES = {
   "todo_split",
   "toggle_ask_user",
   "subagent_model",
-  "prunable_viewer",
   "hive_keymap_help",
 }
 

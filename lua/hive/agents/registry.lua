@@ -67,7 +67,6 @@ M.agents = {
       "web_search",
       "todowrite",
       "todoread",
-      "prune",
       "swarm",
     },
     permissions = {
@@ -103,7 +102,6 @@ M.agents = {
       "consult",
       "ask_user",
       "list_directory",
-      "prune",
       "fetch_webpage",
       "web_search",
     },

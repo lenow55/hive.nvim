@@ -47,7 +47,6 @@ Hive is configured through CodeCompanion's extension system:
       todo_split = { modes = { n = "]t" }, desc = "Toggle split task list" },
       toggle_ask_user = { modes = { n = { "gH", "]q" } }, desc = "Toggle ask_user form" },
       subagent_model = { modes = { n = { "gm", "]m" } }, desc = "Set subagent model" },
-      prunable_viewer = { modes = { n = { "gP", "]P" } }, desc = "Show prunable context" },
       hive_keymap_help = { modes = { n = "]?" }, desc = "Hive keymap reference" },
     },
     small_model = nil,
@@ -64,7 +63,6 @@ Hive is configured through CodeCompanion's extension system:
     skill = { enabled = true },
     list_directory = { enabled = true },
     grep_search = { enabled = true },
-    prune = { enabled = true },
     todowrite = { enabled = true },
     todoread = { enabled = true },
     swarm = { enabled = true },
@@ -117,7 +115,7 @@ Disable individual tools or modules:
 ```lua
 {
   modules = {
-    context_pruning = { enabled = false },
+    skills = { enabled = false },
   },
   tools = {
     swarm = { enabled = false },

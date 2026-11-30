@@ -62,7 +62,6 @@ Available tools to assign:
 | `task` | Delegate to subagents |
 | `consult` | Expert advisor consultation |
 | `ask_user` | Interactive user forms |
-| `prune` | Context pruning |
 | `todowrite` | Create/update task lists |
 | `todoread` | Read task lists |
 | `list_directory` | Directory listing |

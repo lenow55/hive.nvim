@@ -141,10 +141,6 @@ local T = new_set({
           refresh_winbar = function() end,
         }
 
-        package.loaded["hive.prune.viewer"] = {
-          setup = function() end,
-        }
-
         -- Hook modules available to pcall(require, ...) inside hooks.load
         _G.calls = {}
         package.loaded["testhook_mod"] = function(chat)

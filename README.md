@@ -17,8 +17,7 @@ Requires Neovim >= 0.11 and a working codecompanion.nvim installation.
 ## Features
 
 - **Multi-agent system** — role-based agents (build, plan) with tool isolation, parallel subagent delegation, and expert advisor consultations
-- **Context management** — a `prune` tool for the agent to reclaim context, on top of CodeCompanion's built-in compaction and context editing
-- **Extended tools** — diagnostics, task delegation, consult, ask_user, command runner, pruning, todo tracking, directory listing, skills, and swarm orchestration
+- **Extended tools** — diagnostics, task delegation, consult, ask_user, command runner, todo tracking, directory listing, skills, and swarm orchestration
 - **Extra adapters** — Groq, Cerebras, OpenRouter
 - **Spinner and notifications** for long-running operations
 
@@ -184,10 +183,6 @@ Spawns advisor subagents for expert guidance. Unlike task delegation (for work c
 
 Interactive question forms rendered in a floating window. Supports free-text input, single-choice, and multi-choice questions. The agent uses this when it needs clarification before proceeding.
 
-### prune
-
-Context management tool. Removes tool outputs from the conversation to free up context window space. The agent is shown a `<prunable-tools>` list of removable outputs (with estimated token cost) and prunes by ID when it no longer needs them.
-
 ### todowrite / todoread
 
 Task tracking during complex operations. The agent creates and updates a task list that appears in a floating viewer or a persistent split below the chat buffer. Only the build agent can write; subagents can read.
@@ -214,7 +209,7 @@ Long-session context management is handled by CodeCompanion's built-in `context_
 - **Compaction** (at 85%) replaces the conversation history with an LLM-generated summary, preserving system messages, rules, and recent context.
 - A manual `/compact` slash command triggers compaction on demand.
 
-Tune these under `interactions.chat.opts.context_management` in your CodeCompanion config. Hive's `prune` tool remains available so the agent can proactively remove tool outputs it no longer needs.
+Tune these under `interactions.chat.opts.context_management` in your CodeCompanion config.
 
 ## Adapters
 
@@ -241,7 +236,6 @@ All keymaps are configurable through `agents.keymap` in the config. The default 
 | `]t` | Toggle task list (split) |
 | `gH` / `]q` | Toggle ask_user form |
 | `gm` / `]m` | Set subagent model |
-| `gP` / `]P` | View prunable context |
 | `]?` | Keymap help |
 
 ## Configuration
@@ -257,7 +251,6 @@ Full default configuration:
     tools = { enabled = true },
     agents = { enabled = true },
     skills = { enabled = true },
-    context_pruning = { enabled = false },
   },
 
   agents = {
@@ -274,7 +267,6 @@ Full default configuration:
       todo_split = { modes = { n = "]t" }, desc = "Toggle split task list" },
       toggle_ask_user = { modes = { n = { "gH", "]q" } }, desc = "Toggle ask_user form" },
       subagent_model = { modes = { n = { "gm", "]m" } }, desc = "Set subagent model" },
-      prunable_viewer = { modes = { n = { "gP", "]P" } }, desc = "Show prunable context" },
       hive_keymap_help = { modes = { n = "]?" }, desc = "Hive keymap reference" },
     },
     small_model = nil,
@@ -333,6 +325,5 @@ agents = {
 <!-- Screenshot: agent switching -->
 <!-- Screenshot: subagent status in chat -->
 <!-- Screenshot: task list split viewer -->
-<!-- Screenshot: prunable context viewer -->
 <!-- Screenshot: consult advisor session -->
 <!-- Video: full workflow demo -->

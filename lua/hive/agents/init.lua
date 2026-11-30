@@ -259,9 +259,6 @@ end
 function M._setup_navigation()
   local navigation = require("hive.agents.navigation")
   navigation.setup()
-
-  local prunable_viewer = require("hive.prune.viewer")
-  prunable_viewer.setup()
 end
 
 ---Override debug keymap to inject agent name into the debug window

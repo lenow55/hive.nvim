@@ -56,16 +56,6 @@ function M._setup_modules()
     local agents = require("hive.agents")
     agents.setup(M._config.agents)
   end
-
-  if config.is_module_enabled("context_pruning") then
-    local context_pruning = require("hive.prune.context_pruning")
-    context_pruning.setup(M._config.context_pruning or {})
-  end
-
-  if config.is_module_enabled("sessions") then
-    local sessions = require("hive.session")
-    sessions.setup(M._config.sessions or {})
-  end
 end
 
 ---Get list of available adapter names
@@ -140,12 +130,6 @@ end
 ---@return table Skills module
 function M.skills()
   return (require("hive.skills"))
-end
-
----Get sessions module
----@return table Sessions module
-function M.sessions()
-  return (require("hive.session"))
 end
 
 ---Check if initialized

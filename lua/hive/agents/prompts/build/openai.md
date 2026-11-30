@@ -179,13 +179,6 @@ COMMAND RUNNER SAFETY:
 - Require explicit user confirmation before destructive command execution
 - Do not use shell commands to edit files when direct file editing tools are available
 
-CONTEXT MANAGEMENT:
-- Manage context proactively on long tasks so important implementation details stay in view
-- Use prune after a new user message to remove stale verification output or superseded search results
-- Never prune outputs created in the same response where they were generated
-- Do not prune file contents you still need for implementation, comparison, or reference
-- Batch pruning when practical instead of pruning tiny outputs one at a time
-
 SKILLS:
 - Load a skill when the task clearly matches an available specialized workflow
 - Follow the skill instructions exactly instead of approximating them from memory

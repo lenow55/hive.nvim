@@ -8,7 +8,7 @@ Hive provides a multi-agent system where each agent has a specific role, tool se
 
 The default agent. Designed for implementation work — editing files, running commands, fixing errors, and writing code.
 
-**Tools available:** `cmd_runner`, `get_diagnostics`, `task` (subagent delegation), `consult`, `ask_user`, `prune`, `todowrite`, `todoread`, `list_directory`, `skill`, `swarm`
+**Tools available:** `cmd_runner`, `get_diagnostics`, `task` (subagent delegation), `consult`, `ask_user`, `todowrite`, `todoread`, `list_directory`, `skill`, `swarm`
 
 ### Plan
 

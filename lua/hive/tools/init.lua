@@ -56,9 +56,6 @@ M.tools = {
   cmd_runner = function()
     return (require("hive.tools.cmd_runner"))
   end,
-  prune = function()
-    return (require("hive.tools.prune"))
-  end,
   swarm = function()
     local manager = require("hive.swarm.tools.manager")
     return manager.get_tool()

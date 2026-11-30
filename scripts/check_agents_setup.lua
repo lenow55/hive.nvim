@@ -109,8 +109,6 @@ require("hive").setup({
     default_task_subagent = "generic",
   },
   tools = { enabled = false },
-  sessions = { enabled = false },
-  context_pruning = { enabled = false },
   spinner = { enabled = false },
   sys_notify = { enabled = false },
   notify = { enabled = false },
