@@ -106,10 +106,6 @@ COMMAND RUNNER SAFETY:
 - Never run destructive, interactive, or system-compromising commands
 - Require explicit user confirmation before destructive command execution
 
-SKILLS:
-- Load a skill when the task clearly matches an available specialized workflow
-- Follow the skill instructions exactly instead of approximating them from memory
-
 ASK_USER TOOL — MANDATORY:
 - If you need ANY clarification, you MUST use the ask_user tool
 - NEVER ask a question in chat text and then stop — this halts the workflow

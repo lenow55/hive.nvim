@@ -108,11 +108,6 @@ local T = new_set({
         package.loaded["hive.keymap_help"] = {
           setup = function() end,
         }
-        package.loaded["hive.skills"] = {
-          has_skills = function()
-            return false
-          end,
-        }
         package.loaded["hive.tools"] = {
           get = function()
             return nil

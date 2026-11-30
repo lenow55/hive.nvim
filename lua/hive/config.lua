@@ -33,7 +33,6 @@ end
 ---@field adapters table<string, { enabled: boolean }> Adapter configurations
 ---@field tools table<string, { enabled: boolean, opts?: table }> Tool configurations. Besides per-tool entries, supports tool-level options, e.g. `async_delivery` (task batch async delivery).
 ---@field agents Hive.AgentsConfig Agent system configuration
----@field skills Hive.SkillsConfig Skills system configuration
 ---@field sys_notify Hive.SysNotifyConfig System notification configuration
 ---@field debug? Hive.DebugConfig Debug logging configuration
 
@@ -55,12 +54,6 @@ end
 ---@field big_model? string Model for consultant agents. Format: "adapter/model" or "adapter/provider/model". If nil, inherits from parent chat. Can be overridden by vim.g.HIVE_BIG_MODEL
 ---@field model_prompts? table<string, table<string, string|fun(chat: table): string>> Per-agent model-specific system prompts. Outer key is agent name, inner key is model substring.
 
----@class Hive.SkillsConfig
----@field enabled boolean Enable skills support
----@field directories string[] Additional directories to scan for skills
----@field scan_to_git_root boolean Scan up to .git boundary
----@field recursive boolean Scan subdirectories recursively
-
 ---@class Hive.DebugConfig
 ---@field enabled boolean Write debug logs to file
 
@@ -72,7 +65,6 @@ M.defaults = {
     adapters = { enabled = true },
     tools = { enabled = true },
     agents = { enabled = true },
-    skills = { enabled = true },
   },
 
   debug = {
@@ -142,7 +134,6 @@ M.defaults = {
     read_plan_file = { enabled = true },
     exit_plan_mode = { enabled = true },
     ask_user = { enabled = true },
-    skill = { enabled = true },
     list_directory = { enabled = true },
     grep_search = { enabled = true },
     todowrite = { enabled = true },
@@ -233,18 +224,6 @@ M.defaults = {
 
     load_from_dir = nil,
     load_cwd_agents = true,
-  },
-
-  skills = {
-    -- Enable skills support
-    enabled = true,
-    -- Additional directories to scan for skills
-    -- Default scans: .codecompanion/skills/, .claude/skills/ (project & user level)
-    directories = {},
-    -- Scan from cwd up to .git boundary for skills
-    scan_to_git_root = true,
-    -- Scan subdirectories recursively (opt-in)
-    recursive = false,
   },
 }
 

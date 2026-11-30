@@ -400,19 +400,6 @@ function M._register_tools()
     end
   end
 
-  local skills = require("hive.skills")
-  if skills.has_skills() then
-    local skill_tool = require("hive.tools.skill")
-    chat_tools["skill"] = {
-      callback = function()
-        return skill_tool
-      end,
-      description = skill_tool.schema and skill_tool.schema["function"] and skill_tool.schema["function"].description
-        or "Load specialized skill instructions",
-      opts = {},
-    }
-  end
-
   local list_dir_tool = require("hive.tools.list_directory")
   chat_tools["list_directory"] = {
     callback = function()

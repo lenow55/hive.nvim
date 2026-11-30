@@ -29,8 +29,6 @@ Hive is configured through CodeCompanion's extension system:
     adapters = { enabled = true },
     tools = { enabled = true },
     agents = { enabled = true },
-    skills = { enabled = true },
-    context_pruning = { enabled = false },
   },
 
   agents = {
@@ -60,7 +58,6 @@ Hive is configured through CodeCompanion's extension system:
     task = { enabled = true },
     consult = { enabled = true },
     ask_user = { enabled = true },
-    skill = { enabled = true },
     list_directory = { enabled = true },
     grep_search = { enabled = true },
     todowrite = { enabled = true },
@@ -114,9 +111,6 @@ Disable individual tools or modules:
 
 ```lua
 {
-  modules = {
-    skills = { enabled = false },
-  },
   tools = {
     swarm = { enabled = false },
   },

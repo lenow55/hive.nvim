@@ -66,10 +66,6 @@ Press `]T` to view the task list in a floating window, or `]t` to toggle a split
 
 List directory contents with type indicators and optional depth/pattern filtering.
 
-### skill
-
-Load specialized instructions for specific task types. Skills provide domain-specific knowledge and workflows.
-
 ### swarm
 
 Orchestrate multiple persistent agents working in parallel on a shared task queue. Unlike `task` (fire-and-forget subagents), swarm agents coordinate via messages and file locking.

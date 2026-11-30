@@ -47,11 +47,6 @@ function M._setup_modules()
     if notify.instance() then notify.instance():attach_state(state.instance()) end
   end
 
-  if config.is_module_enabled("skills") then
-    local skills = require("hive.skills")
-    skills.setup(M._config.skills)
-  end
-
   if config.is_module_enabled("agents") then
     local agents = require("hive.agents")
     agents.setup(M._config.agents)
@@ -124,12 +119,6 @@ end
 ---@return table Spinner module
 function M.spinner()
   return (require("hive.spinner"))
-end
-
----Get skills module
----@return table Skills module
-function M.skills()
-  return (require("hive.skills"))
 end
 
 ---Check if initialized

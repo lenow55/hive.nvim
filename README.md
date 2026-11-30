@@ -17,7 +17,7 @@ Requires Neovim >= 0.11 and a working codecompanion.nvim installation.
 ## Features
 
 - **Multi-agent system** — role-based agents (build, plan) with tool isolation, parallel subagent delegation, and expert advisor consultations
-- **Extended tools** — diagnostics, task delegation, consult, ask_user, command runner, todo tracking, directory listing, skills, and swarm orchestration
+- **Extended tools** — diagnostics, task delegation, consult, ask_user, command runner, todo tracking, directory listing, and swarm orchestration
 - **Extra adapters** — Groq, Cerebras, OpenRouter
 - **Spinner and notifications** for long-running operations
 
@@ -191,10 +191,6 @@ Task tracking during complex operations. The agent creates and updates a task li
 
 Lists directory contents with type indicators (directories, symlinks, regular files). Supports depth control, hidden files, and pattern filtering.
 
-### skill
-
-Loads specialized skill instructions from markdown files in the project. Skills provide domain-specific knowledge for specific task types.
-
 ### swarm
 
 Orchestrates multiple persistent worker agents operating in parallel on a shared task queue. Workers claim tasks, coordinate via messages, and use file locking to avoid conflicts. Use for large multi-file operations that benefit from autonomous parallel execution.
@@ -250,7 +246,6 @@ Full default configuration:
     adapters = { enabled = true },
     tools = { enabled = true },
     agents = { enabled = true },
-    skills = { enabled = true },
   },
 
   agents = {
@@ -287,13 +282,6 @@ Full default configuration:
         always_confirm_patterns = {},
       },
     },
-  },
-
-  skills = {
-    enabled = true,
-    directories = {},
-    scan_to_git_root = true,
-    recursive = false,
   },
 }
 ```

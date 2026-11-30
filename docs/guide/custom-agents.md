@@ -65,5 +65,4 @@ Available tools to assign:
 | `todowrite` | Create/update task lists |
 | `todoread` | Read task lists |
 | `list_directory` | Directory listing |
-| `skill` | Load specialized instructions |
 | `swarm` | Multi-agent swarm orchestration |

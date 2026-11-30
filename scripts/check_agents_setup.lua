@@ -209,10 +209,10 @@ check(
   "implementer system_prompt contains the [SP adaptation] section"
 )
 -- The [SP adaptation] lines must point at the agentskills `activate_skill`
--- tool (superpowers skills load via agentskills, not hive's `skill`).
--- NOTE: implementer's [SP] line intentionally keeps a second "load it with
--- the `skill` tool" sentence (hive's own skill tool for other skills), so
--- the "via the" pattern is checked line-by-line, not over the whole prompt.
+-- tool (superpowers skills load via agentskills). The "via the `skill`
+-- tool" assertion stays as a regression guard: hive's own `skill` tool no
+-- longer exists (removed in favor of codecompanion's native skills), so an
+-- SP line pointing at it would be dead text.
 local sp_line_agents = { "implementer", "task_reviewer", "re_reviewer", "code_reviewer" }
 for _, sp_name in ipairs(sp_line_agents) do
   local sp_agent = registry.agents[sp_name]

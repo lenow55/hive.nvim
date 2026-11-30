@@ -57,7 +57,6 @@ M.agents = {
       "get_diagnostics",
       "task",
       "consult",
-      "skill",
       "enter_plan_mode",
       "read_plan_file",
       "write_plan_file",

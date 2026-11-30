@@ -82,11 +82,6 @@ local T = new_set({
         package.loaded["hive.agent_manager"] = {
           toggle = function() end,
         }
-        package.loaded["hive.skills"] = {
-          has_skills = function()
-            return false
-          end,
-        }
         package.loaded["hive.tools"] = {
           get = function()
             return nil

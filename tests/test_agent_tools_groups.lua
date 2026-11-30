@@ -46,9 +46,7 @@ local T = new_set({
                   auto_submit_success = false,
                 },
                 groups = {},
-                -- Individual tool configs. `skill` mimics a hive-registered
-                -- top-level tool so the single-tool path can resolve it.
-                skill = { callback = function() return {} end, description = "skill" },
+                -- Individual tool configs used by the single-tool path.
                 read_file = { callback = function() return {} end, description = "read" },
                 grep_search = { callback = function() return {} end, description = "grep" },
               },
@@ -82,7 +80,6 @@ local T = new_set({
           opts.on_choice(1, "Approve")
         end
         package.loaded["hive.agent_manager"] = { toggle = function() end }
-        package.loaded["hive.skills"] = { has_skills = function() return false end }
         package.loaded["hive.agents.navigation"] = {
           setup = function() end,
           setup_winbar = function() end,
@@ -328,7 +325,7 @@ T["agent_tools_groups"]["group + single tool: group resolved via add_group, sing
       { md_grps = {
         type = "subagent",
         description = "Web researcher",
-        tools = { "tavily", "skill" },
+        tools = { "tavily", "read_file" },
         system_prompt = "Research the web.",
         opts = { include_default_system_prompt = false, include_tools_system_prompt = true },
       } },
@@ -348,7 +345,7 @@ T["agent_tools_groups"]["group + single tool: group resolved via add_group, sing
 
   expect.equality(facts.ok, true)
   expect.equality(facts.group_in_use_set, false)
-  expect.equality(facts.in_use, { "skill", "tavily__tavily_search" })
+  expect.equality(facts.in_use, { "read_file", "tavily__tavily_search" })
   expect.equality(#facts.group_calls, 1)
   expect.equality(facts.group_calls[1].id, "<group>tavily</group>")
   expect.equality(facts.has_tool_system_prompt, true)
@@ -412,7 +409,7 @@ T["agent_tools_groups"]["repeated group name is deduplicated"] = function()
       { md_grps = {
         type = "subagent",
         description = "Web researcher",
-        tools = { "tavily", "skill", "tavily" },
+        tools = { "tavily", "read_file", "tavily" },
         system_prompt = "Research the web.",
         opts = { include_default_system_prompt = false, include_tools_system_prompt = true },
       } },
@@ -430,7 +427,7 @@ T["agent_tools_groups"]["repeated group name is deduplicated"] = function()
 
   expect.equality(facts.ok, true)
   expect.equality(facts.group_call_count, 1)
-  expect.equality(facts.in_use, { "skill", "tavily__tavily_search" })
+  expect.equality(facts.in_use, { "read_file", "tavily__tavily_search" })
 end
 
 T["agent_tools_groups"]["no groups in tools list: legacy agent_<name> group path (regression)"] = function()
@@ -439,7 +436,7 @@ T["agent_tools_groups"]["no groups in tools list: legacy agent_<name> group path
       { md_grps = {
         type = "subagent",
         description = "Plain tools agent",
-        tools = { "skill", "list_directory" },
+        tools = { "read_file", "list_directory" },
         system_prompt = "Plain tools.",
         opts = { include_default_system_prompt = false, include_tools_system_prompt = true },
       } },
@@ -464,7 +461,7 @@ T["agent_tools_groups"]["no groups in tools list: legacy agent_<name> group path
   expect.equality(#facts.group_calls, 1)
   expect.equality(facts.group_calls[1].id, "<group>agent_md_grps</group>")
   expect.equality(facts.tool_item_count, 0)
-  expect.equality(facts.in_use, { "list_directory", "skill" })
+  expect.equality(facts.in_use, { "list_directory", "read_file" })
   expect.equality(facts.has_tool_system_prompt, true)
 end
 
@@ -517,14 +514,14 @@ T["agent_tools_groups"]["regression: single tool alongside a group is added visi
       { md_grps = {
         type = "subagent",
         description = "Mixed agent",
-        tools = { "tavily", "skill" },
+        tools = { "tavily", "read_file" },
         system_prompt = "Group plus an individual tool.",
         opts = { include_default_system_prompt = false, include_tools_system_prompt = true },
       } },
       406
     )
-    local skill_marker = vim.iter(chat.context_items)
-      :filter(function(i) return i.id == "<tool>skill</tool>" end)
+    local single_marker = vim.iter(chat.context_items)
+      :filter(function(i) return i.id == "<tool>read_file</tool>" end)
       :totable()
     return {
       ok = ok,
@@ -533,14 +530,14 @@ T["agent_tools_groups"]["regression: single tool alongside a group is added visi
       -- drops tools whose marker is absent from the buffer (only visible tools
       -- get one). Invisible single tools next to a group were silently pruned
       -- on the child's first submit (real run_command/get_diagnostics case).
-      skill_visible = chat.tool_registry.visible.skill,
-      skill_marker_count = #skill_marker,
+      single_visible = chat.tool_registry.visible.read_file,
+      single_marker_count = #single_marker,
     }
   ]])
   expect.equality(facts.ok, true)
-  expect.equality(facts.in_use, { "skill", "tavily__tavily_search" })
-  expect.equality(facts.skill_visible, true, "single tool next to a group must be added visible")
-  expect.equality(facts.skill_marker_count, 1, "single tool must get its own context marker")
+  expect.equality(facts.in_use, { "read_file", "tavily__tavily_search" })
+  expect.equality(facts.single_visible, true, "single tool next to a group must be added visible")
+  expect.equality(facts.single_marker_count, 1, "single tool must get its own context marker")
 end
 
 return T

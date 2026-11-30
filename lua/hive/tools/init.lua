@@ -14,9 +14,6 @@ M.tools = {
   ask_user = function()
     return (require("hive.tools.ask_user"))
   end,
-  skill = function()
-    return (require("hive.tools.skill"))
-  end,
   list_directory = function()
     return (require("hive.tools.list_directory"))
   end,
