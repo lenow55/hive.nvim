@@ -347,7 +347,6 @@ T["tools"]["task cmds executes mocked subagents and returns consolidated result"
           timer = "t",
           tools = "u",
         },
-        IDLE_TIMEOUT_MS = 120000,
         capitalize = function(name)
           return name:sub(1, 1):upper() .. name:sub(2)
         end,
@@ -469,7 +468,6 @@ T["tools"]["task cmds defaults invalid subagent_type to explorer"] = function()
           timer = "t",
           tools = "u",
         },
-        IDLE_TIMEOUT_MS = 120000,
         capitalize = function(name)
           return name:sub(1, 1):upper() .. name:sub(2)
         end,
@@ -591,7 +589,6 @@ T["tools"]["consult cmds executes mocked advisor and returns consultation result
           timer = "t",
           tools = "u",
         },
-        IDLE_TIMEOUT_MS = 120000,
         capitalize = function(name)
           return name:sub(1, 1):upper() .. name:sub(2)
         end,

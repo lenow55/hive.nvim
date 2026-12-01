@@ -61,7 +61,7 @@ local SUSPICIOUS_FAST_MS = 2000
 ---@field current_tool string|nil Currently executing tool
 ---@field status "running"|"completed"|"failed"|"cancelled" Current status
 ---@field result string|nil Final result text
----@field timeout_timer uv.uv_timer_t|nil Idle timeout timer
+---@field max_timer uv.uv_timer_t|nil Max-session-duration timer (nil when disabled)
 ---@field aug number|nil Autocommand group ID
 ---@field completed boolean Whether consultation has completed
 ---@field _board_registered boolean? True while this consultation's section is on the parent's status board
@@ -238,55 +238,12 @@ local function stop_timer(state)
   state.timer = nil
 end
 
----Stop timeout timer
+---Stop the max-session-duration timer (no-op when disabled or already
+---stopped).
 ---@param state ConsultationState
-local function stop_timeout_timer(state)
-  subagent.utils.safe_close_timer(state.timeout_timer)
-  state.timeout_timer = nil
-end
-
----Reset (restart) the idle timeout timer
----@param state ConsultationState
-local function reset_timeout_timer(state)
-  stop_timeout_timer(state)
-
-  state.timeout_timer = subagent.utils.create_timeout_timer({
-    on_timeout = function()
-      if state.status ~= "running" then return end
-
-      local hierarchy = require("hive.agents.hierarchy")
-      local session = state.child_bufnr and hierarchy.get_session(state.child_bufnr)
-      if not session or session.status ~= "running" then return end
-
-      local info = state.advisor_info or get_advisor_info(state.advisor_type)
-      state.advisor_info = info
-      local elapsed_sec = math.floor(subagent.utils.IDLE_TIMEOUT_MS / 1000)
-
-      log:warn(
-        "[Consult] Advisor '%s' timed out after %ds of inactivity (tools used: %d)",
-        state.advisor_type,
-        elapsed_sec,
-        state.tool_count
-      )
-
-      state.status = "failed"
-      hierarchy.set_status(state.child_bufnr, "failed")
-      if state.child_chat and state.child_chat.stop then pcall(state.child_chat.stop, state.child_chat) end
-
-      vim.defer_fn(function()
-        complete_consultation(
-          state,
-          "error",
-          fmt(
-            "Advisor '%s' timed out after %d seconds of no tool activity. Tools executed: %d",
-            info.display_name,
-            elapsed_sec,
-            state.tool_count
-          )
-        )
-      end, 500)
-    end,
-  })
+local function stop_max_timer(state)
+  subagent.utils.safe_close_timer(state.max_timer)
+  state.max_timer = nil
 end
 
 -- ============================================================================
@@ -303,7 +260,7 @@ function complete_consultation(state, status, result)
   state.completed = true
   state.status = status == "success" and "completed" or "failed"
   state.result = result
-  stop_timeout_timer(state)
+  stop_max_timer(state)
   -- stop_timer unregisters the board section: state.completed is already
   -- true, so the provider is inactive and the section disappears (consult
   -- has no batch — the result arrives as a [consult_result] message).
@@ -370,7 +327,6 @@ local function setup_child_listeners(state)
 
         local tool_id = fmt("tool_%d", tool_call_counter)
         hierarchy.tool_started(state.child_bufnr, tool_id, tool_name)
-        reset_timeout_timer(state)
 
         subagent.utils.fire("SubagentProgress", {
           parent_bufnr = state.parent_bufnr,
@@ -386,7 +342,6 @@ local function setup_child_listeners(state)
         local tool_id = fmt("tool_%d", tool_call_counter)
         hierarchy.tool_finished(state.child_bufnr, tool_id, true, tool_name)
         state.current_tool = nil
-        reset_timeout_timer(state)
       end,
 
       on_done = function()
@@ -589,7 +544,6 @@ local function execute_consultation(args, parent_chat, callback, async_delivery)
   state.child_bufnr = child_bufnr
 
   setup_child_listeners(state)
-  reset_timeout_timer(state)
 
   subagent.utils.fire("SubagentStarted", {
     parent_bufnr = state.parent_bufnr,
@@ -712,7 +666,6 @@ local function send_followup(state, message, callback)
 
   start_timer(state)
   setup_child_listeners(state)
-  reset_timeout_timer(state)
 
   if state.child_bufnr then hierarchy.start_timer(state.child_bufnr) end
 

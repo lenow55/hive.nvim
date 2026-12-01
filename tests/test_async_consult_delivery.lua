@@ -120,7 +120,6 @@ local function inject_mocked_runtime()
           tools = "u",
         },
         KEYMAP_HINTS = "]s next",
-        IDLE_TIMEOUT_MS = 120000,
         capitalize = function(name)
           return name:sub(1, 1):upper() .. name:sub(2)
         end,

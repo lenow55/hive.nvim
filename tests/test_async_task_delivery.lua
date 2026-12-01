@@ -122,7 +122,6 @@ local function inject_mocked_runtime()
           timer = "t",
           tools = "u",
         },
-        IDLE_TIMEOUT_MS = 120000,
         capitalize = function(name)
           return name:sub(1, 1):upper() .. name:sub(2)
         end,
@@ -410,7 +409,6 @@ T["tools"]["async batch with zero spawned children delivers the spawn failure, n
           timer = "t",
           tools = "u",
         },
-        IDLE_TIMEOUT_MS = 120000,
         capitalize = function(name)
           return name:sub(1, 1):upper() .. name:sub(2)
         end,
