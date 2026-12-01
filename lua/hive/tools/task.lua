@@ -76,7 +76,7 @@ TaskBatch.__index = TaskBatch
 ---@class TaskChildState
 ---@field last_tool_activity number Last tool activity timestamp (hrtime nanoseconds)
 ---@field tool_count number Number of tools executed so far
----@field timeout_timer uv.uv_timer_t|nil Idle timeout timer for this child
+---@field max_timer uv.uv_timer_t|nil Max-session-duration timer for this child (nil when disabled)
 ---@field completed boolean Whether this child has completed
 ---@field task_index number Index of this child's task in batch.tasks
 ---@field in_grace boolean Whether the interrupt grace window is running
@@ -390,52 +390,62 @@ function TaskBatch:stop_timer()
   self.timer = nil
 end
 
----Stop timeout timer for a specific child
+---Stop the max-session-duration timer for a specific child (no-op when
+---disabled or already stopped).
 ---@param child_bufnr number
-function TaskBatch:stop_child_timeout_timer(child_bufnr)
+function TaskBatch:stop_child_max_timer(child_bufnr)
   local child_state = self.child_states and self.child_states[child_bufnr]
   if child_state then
-    subagent.utils.safe_close_timer(child_state.timeout_timer)
-    child_state.timeout_timer = nil
+    subagent.utils.safe_close_timer(child_state.max_timer)
+    child_state.max_timer = nil
   end
 end
 
----Stop all child timeout timers
-function TaskBatch:stop_all_child_timeout_timers()
+---Stop all child max-session-duration timers
+function TaskBatch:stop_all_child_max_timers()
   if not self.child_states then return end
   for child_bufnr, _ in pairs(self.child_states) do
-    self:stop_child_timeout_timer(child_bufnr)
+    self:stop_child_max_timer(child_bufnr)
   end
 end
 
----Reset (restart) the idle timeout timer for a child
+---Start (or restart) the max-session-duration timer for a child.
+---Measures ONE continuous working session, not idle time: tool activity
+---does not reset it. No-op when child_max_duration_ms is 0/nil.
 ---@param child_bufnr number
 ---@param task_index number
-function TaskBatch:reset_child_timeout_timer(child_bufnr, task_index)
+function TaskBatch:start_child_max_timer(child_bufnr, task_index)
   local child_state = self.child_states[child_bufnr]
   if not child_state then return end
 
-  self:stop_child_timeout_timer(child_bufnr)
-  child_state.last_tool_activity = vim.uv.hrtime()
+  self:stop_child_max_timer(child_bufnr)
+
+  local cfg = require("hive.config").get().tools
+  local max_ms = cfg and cfg.child_max_duration_ms or 0
+  if not max_ms or max_ms <= 0 then return end
 
   local batch = self
   local task_def = self.tasks[task_index]
 
-  child_state.timeout_timer = subagent.utils.create_timeout_timer({
+  child_state.max_timer = subagent.utils.create_timeout_timer({
+    delay_ms = max_ms,
     on_timeout = function()
       if not _active_batches[batch.batch_id] then return end
+
+      local state = batch.child_states[child_bufnr]
+      -- completed: already done; in_grace: the grace window decides first.
+      if not state or state.completed or state.in_grace then return end
 
       local hierarchy = require("hive.agents.hierarchy")
       local session = hierarchy.get_session(child_bufnr)
       if not session or session.status ~= "running" then return end
 
-      local elapsed_sec = math.floor(subagent.utils.IDLE_TIMEOUT_MS / 1000)
-
+      local max_sec = math.floor(max_ms / 1000)
       log:warn(
-        "[Task] Subagent '%s' timed out after %ds of inactivity (tools used: %d)",
+        "[Task] Subagent '%s' exceeded the max duration for one working session (%ds) (tools used: %d)",
         task_def.subagent_type,
-        elapsed_sec,
-        child_state.tool_count
+        max_sec,
+        state.tool_count
       )
 
       hierarchy.set_status(child_bufnr, "failed")
@@ -443,16 +453,15 @@ function TaskBatch:reset_child_timeout_timer(child_bufnr, task_index)
       local child_chat = batch.child_chats[child_bufnr]
       if child_chat and child_chat.stop then pcall(child_chat.stop, child_chat) end
 
-      local timeout_msg = fmt(
-        "Subagent '%s' timed out after %d seconds of no tool activity. Tools executed before timeout: %d",
+      local msg = fmt(
+        "Subagent '%s' exceeded the max duration for one working session (%ds) and was stopped. Re-dispatch the task if the work is still needed.",
         task_def.subagent_type,
-        elapsed_sec,
-        child_state.tool_count
+        max_sec
       )
 
       vim.defer_fn(function()
         if batch.results[task_index] then return end
-        batch:on_task_complete(child_bufnr, task_index, "error", timeout_msg, child_state.tool_count)
+        batch:on_task_complete(child_bufnr, task_index, "error", msg, state.tool_count)
       end, 500)
     end,
   })
@@ -489,8 +498,8 @@ function TaskBatch:enter_grace(child_bufnr, task_index)
   local grace_ms = cfg and cfg.interrupt_grace_ms or 0
   if not grace_ms or grace_ms <= 0 then return false end
 
-  -- The idle timeout must not fire before the grace window does.
-  self:stop_child_timeout_timer(child_bufnr)
+  -- The max-duration timer must not fire while the grace window decides.
+  self:stop_child_max_timer(child_bufnr)
 
   local task_def = self.tasks[task_index]
   state.in_grace = true
@@ -536,8 +545,8 @@ function TaskBatch:cancel_grace(child_bufnr)
   state.grace_deadline = nil
   state.was_stopped = false
 
-  -- The child works again: the idle timeout applies as usual.
-  self:reset_child_timeout_timer(child_bufnr, state.task_index)
+  -- The child works again: a fresh full session budget.
+  self:start_child_max_timer(child_bufnr, state.task_index)
 end
 
 -- ============================================================================
@@ -570,7 +579,7 @@ end
 function TaskBatch:on_task_complete(child_bufnr, task_index, status, data, tool_count)
   local task_def = self.tasks[task_index]
 
-  self:stop_child_timeout_timer(child_bufnr)
+  self:stop_child_max_timer(child_bufnr)
   self:stop_child_grace_timer(child_bufnr)
 
   local child_state = self.child_states[child_bufnr]
@@ -625,7 +634,7 @@ function TaskBatch:on_task_complete(child_bufnr, task_index, status, data, tool_
 
   if self.pending <= 0 then
     self:stop_timer()
-    self:stop_all_child_timeout_timers()
+    self:stop_all_child_max_timers()
 
     -- The board section is removed by stop_timer (unregister above); no
     -- delayed namespace clearing needed — the board owns its lifecycle.
@@ -724,7 +733,7 @@ function TaskBatch:setup_child_listeners(child_bufnr, child_chat, task_index)
   self.child_states[child_bufnr] = {
     last_tool_activity = vim.uv.hrtime(),
     tool_count = 0,
-    timeout_timer = nil,
+    max_timer = nil,
     completed = false,
     task_index = task_index,
     in_grace = false,
@@ -754,7 +763,9 @@ function TaskBatch:setup_child_listeners(child_bufnr, child_chat, task_index)
     end
   end
 
-  self:reset_child_timeout_timer(child_bufnr, task_index)
+  -- The session clock starts at spawn; it is only restarted on a resume
+  -- out of the grace window (never by tool activity).
+  self:start_child_max_timer(child_bufnr, task_index)
 
   local aug = subagent.lifecycle.setup_listeners({
     child_bufnr = child_bufnr,
@@ -766,8 +777,10 @@ function TaskBatch:setup_child_listeners(child_bufnr, child_chat, task_index)
         hierarchy.tool_started(child_bufnr, tool_id, tool_name)
 
         local child_state = batch.child_states[child_bufnr]
-        if child_state then child_state.tool_count = child_state.tool_count + 1 end
-        batch:reset_child_timeout_timer(child_bufnr, task_index)
+        if child_state then
+          child_state.tool_count = child_state.tool_count + 1
+          child_state.last_tool_activity = vim.uv.hrtime()
+        end
 
         subagent.utils.fire("SubagentProgress", {
           parent_bufnr = batch.parent_chat.bufnr,
@@ -782,7 +795,8 @@ function TaskBatch:setup_child_listeners(child_bufnr, child_chat, task_index)
       on_tool_finished = function(event, tool_name)
         local tool_id = fmt("tool_%d", tool_call_counter)
         hierarchy.tool_finished(child_bufnr, tool_id, true, tool_name)
-        batch:reset_child_timeout_timer(child_bufnr, task_index)
+        local child_state = batch.child_states[child_bufnr]
+        if child_state then child_state.last_tool_activity = vim.uv.hrtime() end
       end,
 
       on_done = function()

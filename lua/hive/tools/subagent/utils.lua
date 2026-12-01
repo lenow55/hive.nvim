@@ -20,9 +20,6 @@ local M = {}
 
 M.SPINNER_FRAMES = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
 M.UPDATE_INTERVAL_MS = 120
--- TODO: this is to allow slow models to write, but we need better mechanism.
--- to check if the model still active (streaming/working like every minute)
-M.IDLE_TIMEOUT_MS = 240000 -- 4 minutes of no tool activity
 
 M.KEYMAP_HINTS = "]s next · [s prev · ]p parent"
 
@@ -176,11 +173,14 @@ function M.create_spinner_timer(args)
 end
 
 ---Create a timeout timer that fires once after delay
----@param args { delay_ms?: number, on_timeout: function }
+---@param args { delay_ms: number, on_timeout: function }
 ---@return uv.uv_timer_t
 function M.create_timeout_timer(args)
   local timer = vim.uv.new_timer()
-  local delay = args.delay_ms or M.IDLE_TIMEOUT_MS
+  local delay = args.delay_ms
+  if not delay or delay <= 0 then
+    error("create_timeout_timer: delay_ms must be a positive number", 2)
+  end
 
   timer:start(delay, 0, vim.schedule_wrap(args.on_timeout))
 
