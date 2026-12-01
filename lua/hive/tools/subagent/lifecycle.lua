@@ -318,6 +318,10 @@ function M.spawn_child(args)
     })
   end
 
+  -- tools.approval_inherit (no-op when disabled): copy the parent's
+  -- effective approval mode onto the freshly spawned child.
+  require("hive.tools.subagent.approval").on_child_spawned(args.parent_chat, child_bufnr)
+
   M.create_hierarchy_session({
     child_bufnr = child_bufnr,
     parent_bufnr = args.parent_chat.bufnr,
