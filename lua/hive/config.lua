@@ -127,6 +127,12 @@ M.defaults = {
     -- as a failure ("not resumed"). 0 = disabled (the error is delivered
     -- immediately, legacy behavior).
     interrupt_grace_ms = 120000,
+    -- Hard cap (ms) for a single working session of a task/consult child.
+    -- Not an idle detector: the timer starts at spawn and is only restarted
+    -- on a user resume (out of the grace window) — tool activity does NOT
+    -- reset it. 0 = disabled (no timer; a hung child must be stopped
+    -- manually, which goes through the grace window).
+    child_max_duration_ms = 0,
     consult = { enabled = true },
     team = { enabled = true },
     enter_plan_mode = { enabled = true },

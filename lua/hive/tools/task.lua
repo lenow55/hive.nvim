@@ -409,6 +409,64 @@ function TaskBatch:stop_all_child_max_timers()
   end
 end
 
+---Start (or restart) the max-session-duration timer for a child.
+---Measures ONE continuous working session, not idle time: tool activity
+---does not reset it. No-op when child_max_duration_ms is 0/nil.
+---@param child_bufnr number
+---@param task_index number
+function TaskBatch:start_child_max_timer(child_bufnr, task_index)
+  local child_state = self.child_states[child_bufnr]
+  if not child_state then return end
+
+  self:stop_child_max_timer(child_bufnr)
+
+  local cfg = require("hive.config").get().tools
+  local max_ms = cfg and cfg.child_max_duration_ms or 0
+  if not max_ms or max_ms <= 0 then return end
+
+  local batch = self
+  local task_def = self.tasks[task_index]
+
+  child_state.max_timer = subagent.utils.create_timeout_timer({
+    delay_ms = max_ms,
+    on_timeout = function()
+      if not _active_batches[batch.batch_id] then return end
+
+      local state = batch.child_states[child_bufnr]
+      -- completed: already done; in_grace: the grace window decides first.
+      if not state or state.completed or state.in_grace then return end
+
+      local hierarchy = require("hive.agents.hierarchy")
+      local session = hierarchy.get_session(child_bufnr)
+      if not session or session.status ~= "running" then return end
+
+      local max_sec = math.floor(max_ms / 1000)
+      log:warn(
+        "[Task] Subagent '%s' exceeded the max duration for one working session (%ds) (tools used: %d)",
+        task_def.subagent_type,
+        max_sec,
+        state.tool_count
+      )
+
+      hierarchy.set_status(child_bufnr, "failed")
+
+      local child_chat = batch.child_chats[child_bufnr]
+      if child_chat and child_chat.stop then pcall(child_chat.stop, child_chat) end
+
+      local msg = fmt(
+        "Subagent '%s' exceeded the max duration for one working session (%ds) and was stopped. Re-dispatch the task if the work is still needed.",
+        task_def.subagent_type,
+        max_sec
+      )
+
+      vim.defer_fn(function()
+        if batch.results[task_index] then return end
+        batch:on_task_complete(child_bufnr, task_index, "error", msg, state.tool_count)
+      end, 500)
+    end,
+  })
+end
+
 -- ============================================================================
 -- TaskBatch Methods - Interrupt Grace Window
 -- ============================================================================
@@ -487,7 +545,8 @@ function TaskBatch:cancel_grace(child_bufnr)
   state.grace_deadline = nil
   state.was_stopped = false
 
-  -- The child works again.
+  -- The child works again: a fresh full session budget.
+  self:start_child_max_timer(child_bufnr, state.task_index)
 end
 
 -- ============================================================================
@@ -703,6 +762,10 @@ function TaskBatch:setup_child_listeners(child_bufnr, child_chat, task_index)
       child_state._on_completed_registered = true
     end
   end
+
+  -- The session clock starts at spawn; it is only restarted on a resume
+  -- out of the grace window (never by tool activity).
+  self:start_child_max_timer(child_bufnr, task_index)
 
   local aug = subagent.lifecycle.setup_listeners({
     child_bufnr = child_bufnr,

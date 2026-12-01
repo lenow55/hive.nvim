@@ -246,6 +246,55 @@ local function stop_max_timer(state)
   state.max_timer = nil
 end
 
+---Start (or restart) the max-session-duration timer. One continuous working
+---session: tool activity does not reset it. No-op when disabled (0/nil).
+---@param state ConsultationState
+local function start_max_timer(state)
+  stop_max_timer(state)
+
+  local cfg = require("hive.config").get().tools
+  local max_ms = cfg and cfg.child_max_duration_ms or 0
+  if not max_ms or max_ms <= 0 then return end
+
+  state.max_timer = subagent.utils.create_timeout_timer({
+    delay_ms = max_ms,
+    on_timeout = function()
+      if state.status ~= "running" then return end
+
+      local hierarchy = require("hive.agents.hierarchy")
+      local session = state.child_bufnr and hierarchy.get_session(state.child_bufnr)
+      if not session or session.status ~= "running" then return end
+
+      local info = state.advisor_info or get_advisor_info(state.advisor_type)
+      state.advisor_info = info
+      local max_sec = math.floor(max_ms / 1000)
+
+      log:warn(
+        "[Consult] Advisor '%s' exceeded the max duration for one working session (%ds) (tools used: %d)",
+        state.advisor_type,
+        max_sec,
+        state.tool_count
+      )
+
+      state.status = "failed"
+      hierarchy.set_status(state.child_bufnr, "failed")
+      if state.child_chat and state.child_chat.stop then pcall(state.child_chat.stop, state.child_chat) end
+
+      vim.defer_fn(function()
+        complete_consultation(
+          state,
+          "error",
+          fmt(
+            "Advisor '%s' exceeded the max duration for one working session (%ds) and was stopped. Re-dispatch the consult if the advice is still needed.",
+            info.display_name,
+            max_sec
+          )
+        )
+      end, 500)
+    end,
+  })
+end
+
 -- ============================================================================
 -- Consultation Completion
 -- ============================================================================
@@ -544,6 +593,8 @@ local function execute_consultation(args, parent_chat, callback, async_delivery)
   state.child_bufnr = child_bufnr
 
   setup_child_listeners(state)
+  -- The session clock starts at spawn; a follow-up restarts it (below).
+  start_max_timer(state)
 
   subagent.utils.fire("SubagentStarted", {
     parent_bufnr = state.parent_bufnr,
@@ -666,6 +717,8 @@ local function send_followup(state, message, callback)
 
   start_timer(state)
   setup_child_listeners(state)
+  -- A follow-up is a new working session: a fresh full budget.
+  start_max_timer(state)
 
   if state.child_bufnr then hierarchy.start_timer(state.child_bufnr) end
 
