@@ -8,7 +8,7 @@ Author: bassamsdata | github.com/bassamsdata/hive.nvim
 
 -- CodeCompanion Extension: hive
 -- Entry point for hive integration with CodeCompanion's extension system
--- Provides: spinner, adapters (groq, cerebras, openrouter), tools (get_diagnostics, task), and agents
+-- Provides: spinner, tools (get_diagnostics, task), and agents
 
 local M = {}
 
@@ -17,13 +17,6 @@ M._initialized = false
 
 ---@type table
 M._opts = {}
-
----@type table<string, string>
-M.adapters = {
-  groq = "groq",
-  cerebras = "cerebras",
-  openrouter = "openrouter",
-}
 
 ---Setup the extension
 ---Called by CodeCompanion's extension loader
@@ -36,35 +29,10 @@ function M.setup(opts)
   local hive = require("hive")
   hive.setup(M._opts)
 
-  M._register_adapters()
   M._register_tools()
   M._register_agents()
 
   M._initialized = true
-end
-
----Register adapters with CodeCompanion config
----This adds adapter entries to config.adapters.http so they show up in adapter selection
----The adapters are complete standalone adapters (already extend OpenAI internally)
----so we just register them as strings - CodeCompanion will require() them directly
-function M._register_adapters()
-  local config_module = require("hive.config")
-  if not config_module.is_module_enabled("adapters") then return end
-
-  local ok, cc_config = pcall(require, "codecompanion.config")
-  if not ok then return end
-
-  if not cc_config.adapters then cc_config.adapters = {} end
-  if not cc_config.adapters.http then cc_config.adapters.http = {} end
-
-  local adapter_config = config_module.get().adapters or {}
-
-  for name, _ in pairs(M.adapters) do
-    local config = adapter_config[name] or {}
-    if config.enabled ~= false then
-      if cc_config.adapters.http[name] == nil then cc_config.adapters.http[name] = name end
-    end
-  end
 end
 
 ---Register tools with CodeCompanion config
@@ -120,23 +88,6 @@ return {
     ---@return table
     get = function()
       return require("hive")
-    end,
-
-    ---Get list of available adapter names
-    ---@return string[]
-    adapter_list = function()
-      return vim.tbl_keys(M.adapters)
-    end,
-
-    ---Get a specific adapter table by name
-    ---These are plain tables that should be used with require("codecompanion.adapters").extend()
-    ---@param name string
-    ---@return table|nil
-    adapter = function(name)
-      if not M.adapters[name] then return nil end
-      local ok, adapter = pcall(require, "codecompanion.adapters.http." .. name)
-      if not ok then return nil end
-      return adapter
     end,
 
     ---Get tools

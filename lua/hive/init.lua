@@ -8,7 +8,7 @@ Author: bassamsdata | github.com/bassamsdata/hive.nvim
 
 -- hive
 -- Hive: multi-agent orchestration for CodeCompanion.nvim
--- Provides: spinner, adapters (groq, cerebras, openrouter), tools (get_diagnostics, task, ask_user, skill), agents, and skills
+-- Provides: spinner, tools (get_diagnostics, task, ask_user), agents, and skills
 
 local M = {}
 
@@ -51,42 +51,6 @@ function M._setup_modules()
     local agents = require("hive.agents")
     agents.setup(M._config.agents)
   end
-end
-
----Get list of available adapter names
----@return string[]
-function M.adapter_list()
-  return { "groq", "cerebras", "openrouter" }
-end
-
----Get a specific adapter table by name
----These are plain tables that should be used with require("codecompanion.adapters").extend()
----
----TODO:MOVE to README, once created
----Example usage in codecompanion setup:
----```lua
----adapters = {
----  openrouter = function()
----    return require("codecompanion.adapters").extend("openrouter", {
----      env = { api_key = "your-key" },
----      schema = { model = { default = "anthropic/claude-sonnet-4" } },
----    })
----  end,
----}
----```
----@param name string Adapter name (groq, cerebras, openrouter)
----@return table|nil Adapter table
-function M.adapter(name)
-  local adapter_paths = {
-    groq = "codecompanion.adapters.http.groq",
-    cerebras = "codecompanion.adapters.http.cerebras",
-    openrouter = "codecompanion.adapters.http.openrouter",
-  }
-  local module_path = adapter_paths[name]
-  if not module_path then return nil end
-  local ok, adapter = pcall(require, module_path)
-  if not ok then return nil end
-  return adapter
 end
 
 ---Get registered tools for use in codecompanion config

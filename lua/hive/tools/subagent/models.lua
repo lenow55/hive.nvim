@@ -48,7 +48,7 @@ function M.parse_model_string(model_str)
     -- Format: "openai/gpt-4o-mini" -> adapter: openai, model: gpt-4o-mini
     return { adapter = parts[1], model = parts[2] }
   elseif #parts >= 3 then
-    -- Format: "openrouter/openai/gpt-4o" -> adapter: openrouter, model: openai/gpt-4o
+    -- Format: "adapter/provider/model" -> adapter: <adapter>, model: <provider/model>
     return { adapter = parts[1], model = table.concat(vim.list_slice(parts, 2), "/") }
   end
 

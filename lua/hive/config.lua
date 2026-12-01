@@ -30,7 +30,6 @@ end
 ---@class Hive.Config
 ---@field modules table<string, { enabled: boolean }>
 ---@field spinner table Spinner configuration
----@field adapters table<string, { enabled: boolean }> Adapter configurations
 ---@field tools table<string, { enabled: boolean, opts?: table } | boolean | number> Tool configurations. Besides per-tool entries, supports tool-level options: `async_delivery` (boolean), `interrupt_grace_ms` (number), `child_max_duration_ms` (number).
 ---@field agents Hive.AgentsConfig Agent system configuration
 ---@field sys_notify Hive.SysNotifyConfig System notification configuration
@@ -62,7 +61,6 @@ M.defaults = {
   modules = {
     spinner = { enabled = true },
     notify = { enabled = true },
-    adapters = { enabled = true },
     tools = { enabled = true },
     agents = { enabled = true },
   },
@@ -107,12 +105,6 @@ M.defaults = {
     },
     title = "Hive",
     fallback = true,
-  },
-
-  adapters = {
-    groq = { enabled = true },
-    cerebras = { enabled = true },
-    openrouter = { enabled = true },
   },
 
   tools = {
@@ -182,7 +174,7 @@ M.defaults = {
     -- Model for subagents/primary agents. Format: "adapter/model" or "adapter/provider/model"
     -- Examples:
     --   "openai/gpt-4o-mini"          -> adapter: openai, model: gpt-4o-mini
-    --   "openrouter/openai/gpt-4o"    -> adapter: openrouter, model: openai/gpt-4o
+    --   "anthropic/claude-sonnet-4"   -> adapter: anthropic, model: claude-sonnet-4
     -- If nil, agents inherit adapter/model from parent chat.
     -- Can be overridden at runtime via vim.g.HIVE_SMALL_MODEL or vim.g.HIVE_BIG_MODEL
     -- Or interactively via :Hive model small/big <spec>

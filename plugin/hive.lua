@@ -409,7 +409,7 @@ local subcommands = {
         table.insert(lines, "Usage:")
         table.insert(lines, "  :Hive model small openai/gpt-4o-mini")
         table.insert(lines, "  :Hive model big openai/gpt-4o")
-        table.insert(lines, "  :Hive model big openrouter/openai/gpt-4o")
+        table.insert(lines, "  :Hive model big anthropic/claude-sonnet-4")
         table.insert(lines, "  :Hive model clear")
 
         notify(table.concat(lines, "\n"), vim.log.levels.INFO)

@@ -18,7 +18,6 @@ Requires Neovim >= 0.11 and a working codecompanion.nvim installation.
 
 - **Multi-agent system** — role-based agents (build, plan) with tool isolation, parallel subagent delegation, and expert advisor consultations
 - **Extended tools** — diagnostics, task delegation, consult, ask_user, command runner, todo tracking, directory listing, and swarm orchestration
-- **Extra adapters** — Groq, Cerebras, OpenRouter
 - **Spinner and notifications** for long-running operations
 
 ## Installation
@@ -207,14 +206,6 @@ Long-session context management is handled by CodeCompanion's built-in `context_
 
 Tune these under `interactions.chat.opts.context_management` in your CodeCompanion config.
 
-## Adapters
-
-Three additional HTTP adapters:
-
-- **Groq** -- fast inference for supported models
-- **Cerebras** -- fast inference for supported models
-- **OpenRouter** -- access to multiple providers through a single API
-
 ## Keymaps
 
 All keymaps are configurable through `agents.keymap` in the config. The default prefix is `]`. Press `]?` in any chat buffer to see the full keymap reference.
@@ -243,7 +234,6 @@ Full default configuration:
   modules = {
     spinner = { enabled = true },
     notify = { enabled = true },
-    adapters = { enabled = true },
     tools = { enabled = true },
     agents = { enabled = true },
   },
