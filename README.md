@@ -223,7 +223,15 @@ All keymaps are configurable through `agents.keymap` in the config. The default 
 | `]t` | Toggle task list (split) |
 | `gH` / `]q` | Toggle ask_user form |
 | `gm` / `]m` | Set subagent model |
+| `gts` | Push the current approval mode to all subagents of this chat |
 | `]?` | Keymap help |
+
+## Approval mode inheritance
+
+CodeCompanion's tool approval mode (`ask` / `auto` / `yolo`) is per chat buffer — `gty` in a chat switches it manually. Hive adds two ways to share the parent's mode with its subagents (task + consult):
+
+- `tools.approval_inherit = true` (default `false`): every freshly spawned subagent copies the approval mode active on the parent chat at spawn time.
+- `gts`: pushes the CURRENT mode of this chat buffer to all of its subagents. Push semantics: it overwrites any manual overrides the subagents have — afterwards you can re-override them manually (`gty` in the subagent's chat).
 
 ## Configuration
 
@@ -252,6 +260,7 @@ Full default configuration:
       todo_split = { modes = { n = "]t" }, desc = "Toggle split task list" },
       toggle_ask_user = { modes = { n = { "gH", "]q" } }, desc = "Toggle ask_user form" },
       subagent_model = { modes = { n = { "gm", "]m" } }, desc = "Set subagent model" },
+      inherit_approval = { modes = { n = { "gts" } }, desc = "Inherit approval mode to subagents" },
       hive_keymap_help = { modes = { n = "]?" }, desc = "Hive keymap reference" },
     },
     small_model = nil,

@@ -22,6 +22,7 @@ local function _default_keymaps(p)
     todo_split       = { modes = { n = p .. "t" }, desc               = "Toggle split task list" },
     toggle_ask_user  = { modes = { n = { "gH",     p .. "q" } }, desc = "Toggle ask_user form" },
     subagent_model   = { modes = { n = { "gm",     p .. "m" } }, desc = "Set subagent model" },
+    inherit_approval = { modes = { n = { "gts" } }, desc             = "Inherit approval mode to subagents" },
     hive_keymap_help = { modes = { n = p .. "?" }, desc               = "Hive keymap reference" },
     -- stylua: ignore end
   }
