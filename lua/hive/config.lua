@@ -31,7 +31,7 @@ end
 ---@field modules table<string, { enabled: boolean }>
 ---@field spinner table Spinner configuration
 ---@field adapters table<string, { enabled: boolean }> Adapter configurations
----@field tools table<string, { enabled: boolean, opts?: table }> Tool configurations. Besides per-tool entries, supports tool-level options, e.g. `async_delivery` (task batch async delivery).
+---@field tools table<string, { enabled: boolean, opts?: table } | boolean | number> Tool configurations. Besides per-tool entries, supports tool-level options: `async_delivery` (boolean), `interrupt_grace_ms` (number), `child_max_duration_ms` (number).
 ---@field agents Hive.AgentsConfig Agent system configuration
 ---@field sys_notify Hive.SysNotifyConfig System notification configuration
 ---@field debug? Hive.DebugConfig Debug logging configuration
