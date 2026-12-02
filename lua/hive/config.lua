@@ -22,6 +22,7 @@ local function _default_keymaps(p)
     todo_split       = { modes = { n = p .. "t" }, desc               = "Toggle split task list" },
     toggle_ask_user  = { modes = { n = { "gH",     p .. "q" } }, desc = "Toggle ask_user form" },
     subagent_model   = { modes = { n = { "gm",     p .. "m" } }, desc = "Set subagent model" },
+    inherit_approval = { modes = { n = { "gts" } }, desc             = "Inherit approval mode to subagents" },
     hive_keymap_help = { modes = { n = p .. "?" }, desc               = "Hive keymap reference" },
     -- stylua: ignore end
   }
@@ -30,7 +31,7 @@ end
 ---@class Hive.Config
 ---@field modules table<string, { enabled: boolean }>
 ---@field spinner table Spinner configuration
----@field tools table<string, { enabled: boolean, opts?: table } | boolean | number> Tool configurations. Besides per-tool entries, supports tool-level options: `async_delivery` (boolean), `interrupt_grace_ms` (number), `child_max_duration_ms` (number).
+---@field tools table<string, { enabled: boolean, opts?: table } | boolean | number> Tool configurations. Besides per-tool entries, supports tool-level options: `async_delivery` (boolean), `interrupt_grace_ms` (number), `child_max_duration_ms` (number), `approval_inherit` (boolean).
 ---@field agents Hive.AgentsConfig Agent system configuration
 ---@field sys_notify Hive.SysNotifyConfig System notification configuration
 ---@field debug? Hive.DebugConfig Debug logging configuration
@@ -125,6 +126,12 @@ M.defaults = {
     -- reset it. 0 = disabled (no timer; a hung child must be stopped
     -- manually, which goes through the grace window).
     child_max_duration_ms = 0,
+    -- When true, each spawned task/consult child copies the approval mode
+    -- (ask/auto/yolo) active on the parent chat at spawn time. The child's
+    -- mode can still be changed manually afterwards (CC `gty` in the child
+    -- buffer); the `gts` keymap re-pushes the parent's mode to all children.
+    -- Default false = children keep the global CodeCompanion approval default.
+    approval_inherit = false,
     consult = { enabled = true },
     team = { enabled = true },
     enter_plan_mode = { enabled = true },

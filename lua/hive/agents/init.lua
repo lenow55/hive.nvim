@@ -77,6 +77,7 @@ function M.setup(config)
 
   M._register_agent_groups()
   M._setup_keymap()
+  M._setup_approval_keymap()
   M._setup_navigation()
   M._setup_chat_events()
   M._register_tools()
@@ -249,6 +250,37 @@ function M._setup_keymap()
       description = "[Agent] Cycle to next agent",
       callback = function(chat)
         M._cycle_agent(chat)
+      end,
+    }
+  end
+end
+
+---Setup the approval-inheritance keymap
+---@private
+function M._setup_approval_keymap()
+  local hive_config = require("hive.config")
+
+  local ok, cc_config = pcall(require, "codecompanion.config")
+  if not ok then return end
+
+  local chat_keymaps = cc_config.interactions and cc_config.interactions.chat and cc_config.interactions.chat.keymaps
+  if not chat_keymaps then return end
+
+  local modes = hive_config.keymap_modes("inherit_approval")
+  if modes then
+    chat_keymaps["inherit_approval"] = {
+      modes = modes,
+      index = 52,
+      description = "[Agent] Inherit approval mode to subagents",
+      callback = function(chat)
+        local approval = require("hive.tools.subagent.approval")
+        local mode = approval.get_mode(chat.bufnr)
+        local count = approval.push_to_children(chat.bufnr)
+        if count == 0 then
+          notify("Hive: no subagents to inherit the approval mode from", vim.log.levels.INFO)
+        else
+          notify(fmt("Hive: approval mode '%s' inherited by %d subagent(s)", mode, count), vim.log.levels.INFO)
+        end
       end,
     }
   end
