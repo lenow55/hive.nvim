@@ -44,11 +44,10 @@ jobs:
 
       - name: Clone deps
         run: |
-          make deps/mini.nvim
-          git clone --filter=blob:none --branch ${{ matrix.cc_branch }} https://github.com/olimorris/codecompanion.nvim deps/codecompanion.nvim
+          make deps/mini.test
           make deps/plenary.nvim
 
       - name: Run compatibility tests 🧪
         run: |
           nvim --version
-          make test-compat
+          make test-compat CC_BRANCH=${{ matrix.cc_branch }}

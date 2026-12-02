@@ -1,8 +1,11 @@
 all: test
 
-CC_BRANCH ?= main
+# The test suite is pinned to the CodeCompanion release it was developed and
+# reviewed against. Override per run: make test CC_BRANCH=main. The scheduled
+# compat-check workflow covers CC main/develop drift separately.
+CC_BRANCH ?= v20.4.0
 
-test: deps/mini.test
+test: deps/mini.test deps/plenary.nvim deps/codecompanion.nvim
 	@echo "Running tests..."
 	nvim --headless --noplugin -u scripts/minimal_init.lua -c "lua MiniTest.run()"
 
