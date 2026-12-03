@@ -17,8 +17,26 @@ local subagent = require("hive.tools.subagent")
 -- plain table without status_board, and the board only needs vim.api +
 -- the real hive.tools.subagent.{status,utils}.
 local status_board = require("hive.tools.subagent.status_board")
+-- Direct require: tests may mock the subagent hub as a plain table without
+-- utils, and grace arming/expiry notifications need hive's notify even then.
+local notify = require("hive.utils.notify")
 
+local api = vim.api
 local fmt = string.format
+
+---Best-effort notify that is safe to call from a fast event context.
+---`vim.notify` (nvim_echo) throws E5560 when called from a fast context
+---(e.g. a `uv` timer callback, or some autocmd callbacks). Try the notify
+---synchronously first; only when that fails (fast context) defer it onto
+---the event loop with vim.schedule (a scheduled callback, not a timer).
+---@param msg string
+---@param level integer?
+local function safe_notify(msg, level)
+  local ok = pcall(notify, msg, level)
+  if not ok then pcall(vim.schedule, function()
+    pcall(notify, msg, level)
+  end) end
+end
 
 -- ============================================================================
 -- Task-Specific Icons
@@ -42,6 +60,7 @@ local AGENT_ICONS = { ICONS.explorer, ICONS.general, ICONS.analyzer, ICONS.defau
 
 local SUSPICIOUS_FAST_MS = 2000
 local normalize_tasks
+local format_child_block
 
 -- ============================================================================
 -- TaskBatch Class
@@ -82,6 +101,11 @@ TaskBatch.__index = TaskBatch
 ---@field in_grace boolean Whether the interrupt grace window is running
 ---@field grace_deadline number|nil Grace window deadline (hrtime nanoseconds)
 ---@field grace_timer uv.uv_timer_t|nil Grace window timer
+---@field rearm_aug number|nil Autocmd group id for the user-activity grace re-arm (TextChanged/InsertEnter)
+---@field rearm_cb fun(event: table)|nil User-activity re-arm callback (shared by the re-arm autocmds; stored for tests)
+---@field late_aug number|nil Autocmd group id for the one-shot late-delivery listener (armed on grace expiry)
+---@field late_cb fun(event: table)|nil Late-delivery callback for the child's post-expiry ChatDone (stored for tests)
+---@field late_delivered boolean The late-delivery listener already delivered this child's result
 ---@field was_stopped boolean Whether this child was interrupted (stop/API error)
 ---@field final_status string? Snapshot of the completion status ("success"/"error") — keeps the status line stable after the hierarchy session may be removed (ChatClosed)
 ---@field final_tools number? Snapshot of the tools count at completion
@@ -472,12 +496,27 @@ end
 -- ============================================================================
 
 ---Stop the grace timer for a specific child (no-op when not running).
+---Also removes the user-activity re-arm autocmd group: this is the single
+---point where the grace window is closed (from cancel_grace and
+---on_task_complete), so its auxiliary state dies with it.
 ---@param child_bufnr number
 function TaskBatch:stop_child_grace_timer(child_bufnr)
   local child_state = self.child_states and self.child_states[child_bufnr]
   if child_state and child_state.grace_timer then
     subagent.utils.safe_close_timer(child_state.grace_timer)
     child_state.grace_timer = nil
+  end
+  if child_state and child_state.rearm_aug then
+    local aug = child_state.rearm_aug
+    child_state.rearm_aug = nil
+    child_state.rearm_cb = nil
+    local ok = pcall(api.nvim_del_augroup_by_id, aug)
+    -- This can run in a fast event context (grace expiry, from the uv
+    -- timer callback), where nvim_del_augroup_by_id throws E5560: defer
+    -- the deletion onto the event loop in that case.
+    if not ok then pcall(vim.schedule, function()
+      pcall(api.nvim_del_augroup_by_id, aug)
+    end) end
   end
 end
 
@@ -506,8 +545,10 @@ function TaskBatch:enter_grace(child_bufnr, task_index)
   state.grace_deadline = vim.uv.hrtime() + grace_ms * 1000000
 
   local batch = self
-  state.grace_timer = vim.uv.new_timer()
-  state.grace_timer:start(grace_ms, 0, function()
+
+  -- One closure, reused for the initial start and every re-arm: `state`
+  -- mutates in place, so a single on_timeout closure is always current.
+  local function on_grace_timeout()
     state.grace_timer = nil
     if state.completed then return end
     state.in_grace = false
@@ -516,6 +557,14 @@ function TaskBatch:enter_grace(child_bufnr, task_index)
 
     log:warn("[Task] Subagent '%s' grace expired without resume; marking failed", task_def.subagent_type)
     pcall(require("hive.agents.hierarchy").set_status, child_bufnr, "failed")
+
+    safe_notify(
+      fmt(
+        "Subagent '%s' grace expired without resume — marked failed. Re-dispatch if needed.",
+        task_def.subagent_type
+      ),
+      vim.log.levels.WARN
+    )
 
     batch:on_task_complete(
       child_bufnr,
@@ -528,10 +577,160 @@ function TaskBatch:enter_grace(child_bufnr, task_index)
       ),
       state.tool_count
     )
-  end)
+
+    -- The child is failed, but it may still finish its (interrupted)
+    -- request in its own chat AFTER the batch has closed: catch that
+    -- ChatDone and deliver the result late instead of losing it.
+    --
+    -- Deferred onto the event loop: this runs in the uv timer callback, a
+    -- fast event context where nvim_create_augroup/nvim_create_autocmd (used
+    -- to arm the listener) throw E5560. A scheduled callback runs in a
+    -- normal context where they are allowed; the one-tick delay is
+    -- immaterial (the child's ChatDone arrives much later, if at all).
+    pcall(vim.schedule, function()
+      pcall(batch.arm_late_listener, batch, child_bufnr, task_index)
+    end)
+  end
+
+  state.grace_timer = vim.uv.new_timer()
+  state.grace_timer:start(grace_ms, 0, on_grace_timeout)
+
+  -- User-activity re-arm: while the window runs, every text change or
+  -- insert entry in the child chat extends it by a full interval (the user
+  -- is preparing a resume). stop_child_grace_timer removes the group when
+  -- the window ends.
+  if not state.rearm_aug then
+    state.rearm_aug = api.nvim_create_augroup("HiveTaskGraceRearm:" .. child_bufnr, { clear = true })
+
+    local function rearm_grace(_event)
+      local ok, err = pcall(function()
+        local cs = batch.child_states[child_bufnr]
+        if not cs or not cs.in_grace then return end
+
+        local tools_cfg = require("hive.config").get().tools
+        local ms = tools_cfg and tools_cfg.interrupt_grace_ms or 0
+        if not ms or ms <= 0 then return end
+
+        cs.grace_deadline = vim.uv.hrtime() + ms * 1000000
+        if cs.grace_timer then
+          cs.grace_timer:stop()
+          cs.grace_timer:start(ms, 0, on_grace_timeout)
+        end
+
+        log:info("[Task] Subagent '%s' grace window re-armed (user activity in the child chat)", task_def.subagent_type)
+      end)
+      if not ok then log:debug("[Task] grace re-arm failed: %s", err) end
+    end
+
+    -- Stored for tests; the autocmds (TextChanged / InsertEnter) invoke it too.
+    state.rearm_cb = rearm_grace
+    for _, ev in ipairs({ "TextChanged", "InsertEnter" }) do
+      api.nvim_create_autocmd(ev, {
+        group = state.rearm_aug,
+        buffer = child_bufnr,
+        callback = rearm_grace,
+      })
+    end
+  end
 
   log:info("[Task] Subagent '%s' interrupted; grace window (%dms) armed", task_def.subagent_type, grace_ms)
+
+  safe_notify(
+    fmt(
+      "Subagent '%s' interrupted — resume it in its chat within %ds (grace window)",
+      task_def.subagent_type,
+      math.floor(grace_ms / 1000)
+    ),
+    vim.log.levels.WARN
+  )
+
   return true
+end
+
+---Arm a one-shot listener for a child that was failed on grace expiry but
+---may still finish its request in its own chat afterwards. The regular
+---child listeners are already gone (on_task_complete ->
+---cleanup_listeners), so a real completion would otherwise be invisible and
+---the result lost. Catches the child's next CodeCompanionChatDone, delivers
+---the result late, then removes itself.
+---
+---Works after self:cleanup(): the batch object is kept alive by the
+---closure and the delivery queue does not check the active-batch registry.
+---@param child_bufnr number
+---@param task_index number
+function TaskBatch:arm_late_listener(child_bufnr, task_index)
+  local state = self.child_states and self.child_states[child_bufnr]
+  if not state then return end
+  if state.late_aug then
+    pcall(api.nvim_del_augroup_by_id, state.late_aug)
+    state.late_aug = nil
+  end
+
+  local batch = self
+  local task_def = self.tasks[task_index]
+
+  local function on_late_chat_done(_event)
+    -- The buffer may already be gone (user closed the child's chat).
+    if not api.nvim_buf_is_valid(child_bufnr) then
+      pcall(api.nvim_del_augroup_by_id, state.late_aug or 0)
+      state.late_aug = nil
+      return
+    end
+
+    local ok, err = pcall(function()
+      local cs = batch.child_states[child_bufnr]
+      if not cs then return end
+
+      if cs.completed and not cs.late_delivered then
+        local extract_ok, result, tool_count = pcall(subagent.messages.extract_result_with_tools, {
+          child_chat = batch.child_chats[child_bufnr],
+          child_bufnr = child_bufnr,
+        })
+        if not extract_ok then
+          result = "Subagent finished after grace expiry but result extraction failed"
+          tool_count = cs.tool_count
+        end
+
+        require("hive.tools.subagent.delivery").request_delivery(
+          batch.parent_chat,
+          batch.batch_id,
+          format_child_block({
+            status = "success",
+            data = result,
+            agent = task_def.subagent_type,
+            description = task_def.description,
+            tool_count = tool_count,
+          }) .. "\n(late — the child finished after the grace expiry)",
+          false,
+          { tag_prefix = "[task_result batch=%s agent=" .. task_def.subagent_type .. "]" }
+        )
+
+        cs.late_delivered = true
+        log:info("[Task] Subagent '%s' finished after grace expiry; late result delivered", task_def.subagent_type)
+      end
+    end)
+    if not ok then log:debug("[Task] late listener callback failed: %s", err) end
+
+    -- One ChatDone = one attempt; resend/stop ChatDones are not of
+    -- interest — the listener is one-shot.
+    pcall(api.nvim_del_augroup_by_id, state.late_aug or 0)
+    state.late_aug = nil
+  end
+
+  -- A FRESH augroup: self.child_augs[child_bufnr] was already removed by
+  -- cleanup_listeners inside on_task_complete.
+  local aug = api.nvim_create_augroup("HiveTaskLateDelivery:" .. child_bufnr, { clear = true })
+  state.late_aug = aug
+
+  -- Stored for tests; the autocmd invokes it too.
+  state.late_cb = on_late_chat_done
+  api.nvim_create_autocmd("User", {
+    group = aug,
+    pattern = "CodeCompanionChatDone",
+    callback = function(event)
+      if event.data and event.data.bufnr == child_bufnr then on_late_chat_done(event) end
+    end,
+  })
 end
 
 ---Cancel the grace window: the user resumed the child chat.
@@ -557,7 +756,7 @@ end
 --- (consolidated) and async (per-child) delivery paths.
 ---@param result TaskResult
 ---@return string
-local function format_child_block(result)
+format_child_block = function(result)
   return fmt(
     [[<subagent_result agent="%s" task="%s" status="%s" tools="%d">
 %s
@@ -739,6 +938,11 @@ function TaskBatch:setup_child_listeners(child_bufnr, child_chat, task_index)
     in_grace = false,
     grace_deadline = nil,
     grace_timer = nil,
+    rearm_aug = nil,
+    rearm_cb = nil,
+    late_aug = nil,
+    late_cb = nil,
+    late_delivered = false,
     was_stopped = false,
     -- Pre-reset completion status captured from the core's on_completed
     -- callback. The core's Chat:finish() resets chat.status to "" BEFORE
