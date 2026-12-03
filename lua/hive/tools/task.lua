@@ -60,7 +60,6 @@ local AGENT_ICONS = { ICONS.explorer, ICONS.general, ICONS.analyzer, ICONS.defau
 
 local SUSPICIOUS_FAST_MS = 2000
 local normalize_tasks
-local format_child_block
 
 -- ============================================================================
 -- TaskBatch Class
@@ -193,6 +192,24 @@ function TaskBatch:cleanup()
   -- Belt and braces: even if the board section were ever left registered
   -- (an unregister failure), it must not keep rendering for a dead batch.
   self._closed = true
+end
+
+---Format a single child's <subagent_result> block. Shared by the blocking
+--- (consolidated), async (per-child) and late (post-grace-expiry) delivery
+--- paths.
+---@param result TaskResult
+---@return string
+local function format_child_block(result)
+  return fmt(
+    [[<subagent_result agent="%s" task="%s" status="%s" tools="%d">
+%s
+</subagent_result>]],
+    result.agent,
+    result.description,
+    result.status,
+    result.tool_count or 0,
+    result.data
+  )
 end
 
 -- ============================================================================
@@ -672,7 +689,7 @@ function TaskBatch:arm_late_listener(child_bufnr, task_index)
   local function on_late_chat_done(_event)
     -- The buffer may already be gone (user closed the child's chat).
     if not api.nvim_buf_is_valid(child_bufnr) then
-      pcall(api.nvim_del_augroup_by_id, state.late_aug or 0)
+      if state.late_aug then pcall(api.nvim_del_augroup_by_id, state.late_aug) end
       state.late_aug = nil
       return
     end
@@ -713,7 +730,7 @@ function TaskBatch:arm_late_listener(child_bufnr, task_index)
 
     -- One ChatDone = one attempt; resend/stop ChatDones are not of
     -- interest — the listener is one-shot.
-    pcall(api.nvim_del_augroup_by_id, state.late_aug or 0)
+    if state.late_aug then pcall(api.nvim_del_augroup_by_id, state.late_aug) end
     state.late_aug = nil
   end
 
@@ -751,23 +768,6 @@ end
 -- ============================================================================
 -- TaskBatch Methods - Task Completion
 -- ============================================================================
-
----Format a single child's <subagent_result> block. Shared by the blocking
---- (consolidated) and async (per-child) delivery paths.
----@param result TaskResult
----@return string
-format_child_block = function(result)
-  return fmt(
-    [[<subagent_result agent="%s" task="%s" status="%s" tools="%d">
-%s
-</subagent_result>]],
-    result.agent,
-    result.description,
-    result.status,
-    result.tool_count or 0,
-    result.data
-  )
-end
 
 ---Handle completion of a single task in the batch
 ---@param child_bufnr number
