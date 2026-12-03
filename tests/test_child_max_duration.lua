@@ -138,6 +138,14 @@ local function inject_mocked_runtime()
     local lifecycle = {}
 
     local function make_child_chat(bufnr)
+      -- The grace re-arm autocmds are registered with `buffer = child_bufnr`,
+      -- which requires a VALID buffer — the mock's fixed 501/502 ids are not
+      -- real buffers. Top the sequential allocation up to bufnr so the
+      -- registration succeeds (the tests fire the callbacks directly via the
+      -- child_state.*_cb hooks, the real buffer is never edited).
+      while not vim.api.nvim_buf_is_valid(bufnr) do
+        vim.api.nvim_create_buf(false, true)
+      end
       local chat = {
         bufnr = bufnr,
         status = "success",
