@@ -413,6 +413,21 @@ T["tools"]["interrupt_grace_ms defaults to 120000 and is overridable via setup"]
   expect.equality(result.off, 0, "setup must allow 0 (grace disabled)")
 end
 
+T["tools"]["grace_rearm_debounce_ms defaults to 10000 and is overridable via setup"] = function()
+  local result = child.lua([[
+    local config = require("hive.config")
+    local def = config.get().tools.grace_rearm_debounce_ms
+    config.setup({ tools = { grace_rearm_debounce_ms = 100 } })
+    local ovr = config.get().tools.grace_rearm_debounce_ms
+    config.setup({ tools = { grace_rearm_debounce_ms = 0 } })
+    local off = config.get().tools.grace_rearm_debounce_ms
+    return { def = def, ovr = ovr, off = off }
+  ]])
+  expect.equality(result.def, 10000, "default grace_rearm_debounce_ms must be 10000")
+  expect.equality(result.ovr, 100, "setup must override grace_rearm_debounce_ms")
+  expect.equality(result.off, 0, "setup must allow 0 (no debounce)")
+end
+
 T["tools"]["async: grace on manual stop — batch stays pending, grace armed, expiry delivers error"] = function()
   inject_mocked_runtime()
   install_delivery_spy()
@@ -882,9 +897,11 @@ end
 T["tools"]["async: user activity in the child chat re-arms the grace window"] = function()
   inject_mocked_runtime()
   install_delivery_spy()
+  -- Debounce is read at re-arm time (set right after dispatch, before
+  -- on_stopped): 100ms so the test cadence stays fast.
   child.lua([[
     local config = require("hive.config")
-    config.setup({ tools = { async_delivery = true, interrupt_grace_ms = 250 } })
+    config.setup({ tools = { async_delivery = true, interrupt_grace_ms = 250, grace_rearm_debounce_ms = 100 } })
   ]])
   dispatch_batch("explorer", "analyzer")
 
@@ -896,27 +913,47 @@ T["tools"]["async: user activity in the child chat re-arms the grace window"] = 
   expect.equality(armed.in_grace, true, "grace must be armed after stop")
   expect.equality(armed.rearm_cb, true, "grace arming must store the user-activity re-arm callback")
 
-  -- The user types in the child chat (the TextChanged/InsertEnter re-arm
-  -- autocmds invoke this closure): the deadline extends from now. A short
-  -- wait first so the extension is measurable (before was set by the arm).
+  -- A keystroke past the debounce (measured from the arm, which set
+  -- last_rearm_at) must extend the deadline from now.
   local deadline = child.lua([[
     local st = _G.spawned[501].batch.child_states[501]
-    vim.wait(80)
+    vim.wait(150)
     local before = st.grace_deadline
     st.rearm_cb({})
     return { before = before, after = st.grace_deadline }
   ]])
-  expect.equality(true, deadline.after > deadline.before, "re-arm must extend grace_deadline to now + interval")
+  expect.equality(true, deadline.after > deadline.before, "a keystroke past the debounce must extend grace_deadline")
+
+  -- Typing within the debounce window must NOT re-arm (the debounce
+  -- coalesces bursts; the LLM's streaming writes never re-arm at all).
+  local debounced = child.lua([[
+    local st = _G.spawned[501].batch.child_states[501]
+    local before = st.grace_deadline
+    st.rearm_cb({})
+    return { before = before, after = st.grace_deadline }
+  ]])
+  expect.equality(debounced.after, debounced.before, "typing within the debounce window must not re-arm")
+
+  -- Past the debounce again: the next keystroke re-arms.
+  local again = child.lua([[
+    local st = _G.spawned[501].batch.child_states[501]
+    vim.wait(150)
+    local before = st.grace_deadline
+    st.rearm_cb({})
+    return { before = before, after = st.grace_deadline }
+  ]])
+  expect.equality(true, again.after > again.before, "a keystroke past the debounce must extend the deadline again")
 
   -- Keep the user "active": with grace=250ms a single re-arm only extends
   -- the window by 250ms, so the user must keep typing. Re-arm on a cadence
-  -- shorter than the grace interval; the window must stay alive the whole
-  -- time (no expiry, no delivery). The re-arms and the sample run inside one
-  -- child chunk so the child clock is consistent.
+  -- spaced > 150ms (the debounce here is 100ms) and shorter than the grace
+  -- interval; the window must stay alive the whole time (no expiry, no
+  -- delivery). The re-arms and the sample run inside one child chunk so the
+  -- child clock is consistent.
   local after = child.lua([[
     local st = _G.spawned[501].batch.child_states[501]
     for _ = 1, 4 do
-      vim.wait(120)
+      vim.wait(150)
       st.rearm_cb({})
     end
     return {
@@ -939,6 +976,39 @@ T["tools"]["async: user activity in the child chat re-arms the grace window"] = 
   expect.equality(cancelled.in_grace, false, "resume must cancel the grace")
   expect.equality(cancelled.rearm_aug, nil, "cancelling the grace must remove the re-arm augroup")
   expect.equality(cancelled.rearm_cb, nil, "cancelling the grace must clear the re-arm callback")
+end
+
+T["tools"]["async: streaming buffer changes do not re-arm the grace window"] = function()
+  inject_mocked_runtime()
+  install_delivery_spy()
+  child.lua([[
+    local config = require("hive.config")
+    config.setup({ tools = { async_delivery = true, interrupt_grace_ms = 250, grace_rearm_debounce_ms = 100 } })
+  ]])
+  dispatch_batch("explorer", "analyzer")
+
+  fire_child("on_stopped", 501)
+  -- The LLM's own streaming writes fire TextChanged on the child buffer —
+  -- and TextChanged must no longer be subscribed (the D1 regression). The
+  -- registered autocmds are exactly the real-user-input signals:
+  -- InsertEnter (immediate) + InsertCharPre (debounced).
+  local events = child.lua([[
+    local st = _G.spawned[501].batch.child_states[501]
+    local seen = {}
+    for _, a in ipairs(vim.api.nvim_get_autocmds({ group = st.rearm_aug })) do
+      seen[a.event] = true
+    end
+    return {
+      in_grace = st.in_grace,
+      insert_enter = seen["InsertEnter"] or false,
+      insert_char_pre = seen["InsertCharPre"] or false,
+      text_changed = seen["TextChanged"] or false,
+    }
+  ]])
+  expect.equality(events.in_grace, true, "grace must be armed after stop")
+  expect.equality(events.insert_enter, true, "InsertEnter (the user entered insert mode) must re-arm immediately")
+  expect.equality(events.insert_char_pre, true, "InsertCharPre (the user typed a char) must re-arm (debounced)")
+  expect.equality(events.text_changed, false, "TextChanged (fires on LLM streaming) must NOT be subscribed")
 end
 
 T["tools"]["async: late listener is a no-op for a child that never entered grace"] = function()

@@ -100,8 +100,10 @@ TaskBatch.__index = TaskBatch
 ---@field in_grace boolean Whether the interrupt grace window is running
 ---@field grace_deadline number|nil Grace window deadline (hrtime nanoseconds)
 ---@field grace_timer uv.uv_timer_t|nil Grace window timer
----@field rearm_aug number|nil Autocmd group id for the user-activity grace re-arm (TextChanged/InsertEnter)
----@field rearm_cb fun(event: table)|nil User-activity re-arm callback (shared by the re-arm autocmds; stored for tests)
+---@field grace_timeout_cb fun()|nil The single grace-expiry closure the timer fires (the initial arm and every re-arm restart THIS body; stored so tests can hold one reference)
+---@field last_rearm_at number|nil Last successful grace re-arm (hrtime nanoseconds); drives the InsertCharPre typing debounce
+---@field rearm_aug number|nil Autocmd group id for the user-activity grace re-arm (InsertEnter/InsertCharPre)
+---@field rearm_cb fun(event: table)|nil User-activity re-arm callback (the debounced InsertCharPre path; stored for tests)
 ---@field late_aug number|nil Autocmd group id for the one-shot late-delivery listener (armed on grace expiry)
 ---@field late_cb fun(event: table)|nil Late-delivery callback for the child's post-expiry ChatDone (stored for tests)
 ---@field late_delivered boolean The late-delivery listener already delivered this child's result
@@ -537,6 +539,31 @@ function TaskBatch:stop_child_grace_timer(child_bufnr)
   end
 end
 
+---Re-arm (extend) the grace window from now. Used by the initial arming
+---(via the caller) and by user-activity signals. Returns true when the
+---deadline was extended.
+---@param child_bufnr number
+---@return boolean extended
+function TaskBatch:rearm_grace(child_bufnr)
+  local state = self.child_states and self.child_states[child_bufnr]
+  if not state or not state.in_grace then return false end
+
+  local tools_cfg = require("hive.config").get().tools
+  local ms = tools_cfg and tools_cfg.interrupt_grace_ms or 0
+  if not ms or ms <= 0 then return false end
+
+  state.grace_deadline = vim.uv.hrtime() + ms * 1000000
+  if state.grace_timer then
+    state.grace_timer:stop()
+    state.grace_timer:start(ms, 0, state.grace_timeout_cb)
+  end
+  state.last_rearm_at = vim.uv.hrtime()
+
+  local task_def = self.tasks[state.task_index]
+  log:info("[Task] child=%d Subagent '%s' grace window re-armed (user activity)", child_bufnr, task_def.subagent_type)
+  return true
+end
+
 ---Start the interrupt grace window for a stopped/errored child.
 ---While the window runs the batch does NOT mark the child failed: the user
 ---can resume the child chat (CodeCompanionChatSubmitted) and the work
@@ -559,7 +586,6 @@ function TaskBatch:enter_grace(child_bufnr, task_index)
 
   local task_def = self.tasks[task_index]
   state.in_grace = true
-  state.grace_deadline = vim.uv.hrtime() + grace_ms * 1000000
 
   local batch = self
 
@@ -609,43 +635,51 @@ function TaskBatch:enter_grace(child_bufnr, task_index)
     end)
   end
 
+  -- One expiry body, owned by the child state: the initial arm and every
+  -- re-arm restart the SAME stored closure (state mutates in place, so it
+  -- is always current).
+  state.grace_timeout_cb = on_grace_timeout
   state.grace_timer = vim.uv.new_timer()
-  state.grace_timer:start(grace_ms, 0, on_grace_timeout)
 
-  -- User-activity re-arm: while the window runs, every text change or
-  -- insert entry in the child chat extends it by a full interval (the user
-  -- is preparing a resume). stop_child_grace_timer removes the group when
-  -- the window ends.
+  -- Initial arming is a re-arm from now: it sets the deadline, the timer
+  -- and last_rearm_at (the typing debounce is measured from here).
+  self:rearm_grace(child_bufnr)
+
+  -- User-activity re-arm: only REAL user input extends the window while it
+  -- runs — InsertEnter (the user entered insert mode in the child chat: a
+  -- strong intent signal) re-arms immediately, InsertCharPre (the user
+  -- typed a char) is debounced by tools.grace_rearm_debounce_ms. The LLM's
+  -- own streaming writes are buffer changes, not user activity, and never
+  -- re-arm (the TextChanged subscription is gone). stop_child_grace_timer
+  -- removes the group when the window ends.
   if not state.rearm_aug then
     state.rearm_aug = api.nvim_create_augroup("HiveTaskGraceRearm:" .. child_bufnr, { clear = true })
 
-    local function rearm_grace(_event)
-      local ok, err = pcall(function()
-        local cs = batch.child_states[child_bufnr]
-        if not cs or not cs.in_grace then return end
-
-        local tools_cfg = require("hive.config").get().tools
-        local ms = tools_cfg and tools_cfg.interrupt_grace_ms or 0
-        if not ms or ms <= 0 then return end
-
-        cs.grace_deadline = vim.uv.hrtime() + ms * 1000000
-        if cs.grace_timer then
-          cs.grace_timer:stop()
-          cs.grace_timer:start(ms, 0, on_grace_timeout)
-        end
-
-        log:info("[Task] Subagent '%s' grace window re-armed (user activity in the child chat)", task_def.subagent_type)
-      end)
-      if not ok then log:debug("[Task] grace re-arm failed: %s", err) end
+    local function rearm_from_typing(_event)
+      local cs = batch.child_states[child_bufnr]
+      if not cs or not cs.in_grace then return end
+      local tools_cfg = require("hive.config").get().tools
+      local debounce_ms = tools_cfg and tools_cfg.grace_rearm_debounce_ms
+      if not debounce_ms or debounce_ms < 0 then debounce_ms = 10000 end
+      if debounce_ms > 0 and cs.last_rearm_at then
+        local since = vim.uv.hrtime() - cs.last_rearm_at
+        if since < debounce_ms * 1000000 then return end
+      end
+      batch:rearm_grace(child_bufnr)
     end
 
-    -- Stored for tests; the autocmds (TextChanged / InsertEnter) invoke it too.
-    state.rearm_cb = rearm_grace
-    for _, ev in ipairs({ "TextChanged", "InsertEnter" }) do
+    state.rearm_cb = rearm_from_typing -- test hook (InsertCharPre path)
+    for _, ev in ipairs({ "InsertEnter", "InsertCharPre" }) do
       api.nvim_create_autocmd(ev, {
         group = state.rearm_aug,
         buffer = child_bufnr,
-        callback = rearm_grace,
+        callback = function(_event)
+          if ev == "InsertEnter" then
+            batch:rearm_grace(child_bufnr)
+          else
+            rearm_from_typing(_event)
+          end
+        end,
       })
     end
   end
@@ -938,6 +972,8 @@ function TaskBatch:setup_child_listeners(child_bufnr, child_chat, task_index)
     in_grace = false,
     grace_deadline = nil,
     grace_timer = nil,
+    grace_timeout_cb = nil,
+    last_rearm_at = nil,
     rearm_aug = nil,
     rearm_cb = nil,
     late_aug = nil,

@@ -31,7 +31,7 @@ end
 ---@class Hive.Config
 ---@field modules table<string, { enabled: boolean }>
 ---@field spinner table Spinner configuration
----@field tools table<string, { enabled: boolean, opts?: table } | boolean | number> Tool configurations. Besides per-tool entries, supports tool-level options: `async_delivery` (boolean), `interrupt_grace_ms` (number), `child_max_duration_ms` (number), `approval_inherit` (boolean).
+---@field tools table<string, { enabled: boolean, opts?: table } | boolean | number> Tool configurations. Besides per-tool entries, supports tool-level options: `async_delivery` (boolean), `interrupt_grace_ms` (number), `grace_rearm_debounce_ms` (number), `child_max_duration_ms` (number), `approval_inherit` (boolean).
 ---@field agents Hive.AgentsConfig Agent system configuration
 ---@field sys_notify Hive.SysNotifyConfig System notification configuration
 ---@field debug? Hive.DebugConfig Debug logging configuration
@@ -120,6 +120,11 @@ M.defaults = {
     -- as a failure ("not resumed"). 0 = disabled (the error is delivered
     -- immediately, legacy behavior).
     interrupt_grace_ms = 120000,
+    -- Debounce (ms) for the "user is typing in the child chat" grace
+    -- re-arm (InsertCharPre). InsertEnter re-arms immediately. The LLM's
+    -- own streaming writes are NOT user activity and never re-arm.
+    -- 0 = no debounce (every typed char re-arms).
+    grace_rearm_debounce_ms = 10000,
     -- Hard cap (ms) for a single working session of a task/consult child.
     -- Not an idle detector: the timer starts at spawn and is only restarted
     -- on a user resume (out of the grace window) — tool activity does NOT
