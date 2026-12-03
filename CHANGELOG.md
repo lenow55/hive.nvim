@@ -1,5 +1,19 @@
 # Changelog
 
+## [3.1.0](https://github.com/lenow55/hive.nvim/compare/v3.0.0...v3.1.0) (2026-12-03)
+
+
+### Features
+
+* **task:** grace-окно UX — late delivery, user-activity re-arm, sys-notify ([4c2c552](https://github.com/lenow55/hive.nvim/commit/4c2c552f169720df4b33f70f208b245dcbc39111))
+
+
+### Bug Fixes
+
+* grace interrupt ([ac26df1](https://github.com/lenow55/hive.nvim/commit/ac26df1b46201ed80b6962fdb3fbfa6288ad5da1))
+* Merge pull request [#2](https://github.com/lenow55/hive.nvim/issues/2) from lenow55/fix-grace ([ac26df1](https://github.com/lenow55/hive.nvim/commit/ac26df1b46201ed80b6962fdb3fbfa6288ad5da1))
+* **task:** review fixes — hoist format_child_block (drop 700-line forward decl), guard late_aug del-augroup calls ([b6b70fe](https://github.com/lenow55/hive.nvim/commit/b6b70fe0595b74fda2654376268deccc09818baf))
+
 ## [3.0.0](https://github.com/lenow55/hive.nvim/compare/v2.0.0...v3.0.0) (2026-12-02)
 
 
