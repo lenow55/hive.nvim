@@ -95,6 +95,14 @@ local function inject_mocked_runtime()
     -- remove_callback (hive uses on_completed to capture the pre-reset
     -- status, because the core resets chat.status to "" before ChatDone).
     local function make_child_chat(bufnr)
+      -- The grace re-arm autocmds are registered with `buffer = child_bufnr`,
+      -- which requires a VALID buffer — the mock's fixed 501/502 ids are not
+      -- real buffers. Top the sequential allocation up to bufnr so the
+      -- registration succeeds (the tests fire the callbacks directly via the
+      -- child_state.*_cb hooks, the real buffer is never edited).
+      while not vim.api.nvim_buf_is_valid(bufnr) do
+        vim.api.nvim_create_buf(false, true)
+      end
       local chat = {
         bufnr = bufnr,
         status = "success",
@@ -747,6 +755,240 @@ T["tools"]["blocking mode: ChatStopped is an immediate error (no grace), consoli
   )
   expect.equality(true, final.data:find('<subagent_result agent="', 1, true) ~= nil, "consolidated blocks unchanged")
   expect.equality(parent_msgs(), 0, "blocking mode must never use the delivery queue")
+end
+
+T["tools"]["async: notify on grace arming and on expiry"] = function()
+  inject_mocked_runtime()
+  install_delivery_spy()
+  child.lua([[
+    local config = require("hive.config")
+    config.setup({ tools = { async_delivery = true, interrupt_grace_ms = 250 } })
+
+    -- Capture hive's notify: task.lua requires it at load time, and the
+    -- delivery spy re-loads task.lua on dispatch, so the module cached here
+    -- is the very upvalue task.lua will bind to.
+    _G.notified = {}
+    package.loaded["hive.utils.notify"] = function(msg, level)
+      table.insert(_G.notified, { msg = msg, level = level })
+    end
+  ]])
+  dispatch_batch("explorer", "analyzer")
+
+  fire_child("on_stopped", 501)
+  local arm = child.lua([[
+    return {
+      count = #_G.notified,
+      msg = _G.notified[1] and _G.notified[1].msg,
+      level = _G.notified[1] and _G.notified[1].level,
+    }
+  ]])
+  expect.equality(arm.count, 1, "arming the grace window must notify once")
+  expect.equality(
+    true,
+    (arm.msg or ""):find("interrupted", 1, true) ~= nil,
+    "arm notify must mention the interrupt, got: " .. tostring(arm.msg)
+  )
+  expect.equality(
+    true,
+    (arm.msg or ""):find("grace window", 1, true) ~= nil,
+    "arm notify must mention the grace window, got: " .. tostring(arm.msg)
+  )
+  expect.equality(arm.level, vim.log.levels.WARN, "arm notify must be WARN")
+
+  -- No resume: the grace window (250ms) expires -> one more notify.
+  vim.wait(600)
+  local exp = child.lua([[
+    return {
+      count = #_G.notified,
+      msg = _G.notified[2] and _G.notified[2].msg,
+      level = _G.notified[2] and _G.notified[2].level,
+    }
+  ]])
+  expect.equality(exp.count, 2, "grace expiry must notify once (arm + expiry)")
+  expect.equality(
+    true,
+    (exp.msg or ""):find("grace expired", 1, true) ~= nil,
+    "expiry notify must say the grace expired, got: " .. tostring(exp.msg)
+  )
+  expect.equality(exp.level, vim.log.levels.WARN, "expiry notify must be WARN")
+  expect.equality(parent_msgs(), 1, "grace expiry still delivers the per-child error")
+
+  -- For cleanliness: the child neovim dies after the case, but reset anyway.
+  child.lua([[
+    package.loaded["hive.utils.notify"] = nil
+  ]])
+end
+
+T["tools"]["async: late delivery — child finishing after grace expiry is not lost"] = function()
+  inject_mocked_runtime()
+  install_delivery_spy()
+  child.lua([[
+    local config = require("hive.config")
+    config.setup({ tools = { async_delivery = true, interrupt_grace_ms = 250 } })
+  ]])
+  dispatch_batch("explorer", "analyzer")
+
+  fire_child("on_stopped", 501)
+  vim.wait(600)
+  expect.equality(
+    child.lua_get("_G.spawned[501].batch.child_states[501].late_cb ~= nil"),
+    true,
+    "grace expiry must arm the one-shot late listener"
+  )
+  expect.equality(parent_msgs(), 1, "the grace-expiry error is the first delivery")
+  expect.equality(true, parent_msg(1):find("[ERROR]", 1, true) ~= nil, "grace-expiry delivery is flagged [ERROR]")
+
+  -- The child's interrupted request really finishes in its own chat AFTER
+  -- the batch moved on: its (real) CodeCompanionChatDone reaches the
+  -- late listener through the test hook.
+  child.lua([[
+    _G.mock_chats[501].status = "success"
+    local st = _G.spawned[501].batch.child_states[501]
+    st.late_cb({ data = { bufnr = 501 } })
+  ]])
+  expect.equality(parent_msgs(), 2, "the late completion must deliver a second message")
+  local late = parent_msg(2)
+  expect.equality(
+    true,
+    late:find("late — the child finished after the grace expiry", 1, true) ~= nil,
+    "late delivery must carry the late marker, got: " .. late
+  )
+  expect.equality(
+    true,
+    late:find("<subagent_result", 1, true) ~= nil,
+    "late delivery must carry a <subagent_result> block"
+  )
+  expect.equality(true, late:find("Result from 501", 1, true) ~= nil, "late delivery must carry the child's result")
+  expect.equality(true, late:find("[ERROR]", 1, true) == nil, "a late completion is a success, not [ERROR]")
+  expect.equality(
+    child.lua_get("_G.spawned[501].batch.child_states[501].late_delivered"),
+    true,
+    "late delivery must be marked delivered"
+  )
+  expect.equality(
+    child.lua_get("_G.spawned[501].batch.child_states[501].late_aug == nil"),
+    true,
+    "the one-shot late listener must remove its own augroup after firing"
+  )
+
+  -- A repeated ChatDone (resend/stop) must be a no-op: no second late delivery.
+  child.lua([[
+    local st = _G.spawned[501].batch.child_states[501]
+    st.late_cb({ data = { bufnr = 501 } })
+  ]])
+  expect.equality(parent_msgs(), 2, "a repeated late_cb call must not deliver again (one-shot)")
+end
+
+T["tools"]["async: user activity in the child chat re-arms the grace window"] = function()
+  inject_mocked_runtime()
+  install_delivery_spy()
+  child.lua([[
+    local config = require("hive.config")
+    config.setup({ tools = { async_delivery = true, interrupt_grace_ms = 250 } })
+  ]])
+  dispatch_batch("explorer", "analyzer")
+
+  fire_child("on_stopped", 501)
+  local armed = child.lua([[
+    local st = _G.spawned[501].batch.child_states[501]
+    return { in_grace = st.in_grace, rearm_cb = st.rearm_cb ~= nil }
+  ]])
+  expect.equality(armed.in_grace, true, "grace must be armed after stop")
+  expect.equality(armed.rearm_cb, true, "grace arming must store the user-activity re-arm callback")
+
+  -- The user types in the child chat (the TextChanged/InsertEnter re-arm
+  -- autocmds invoke this closure): the deadline extends from now. A short
+  -- wait first so the extension is measurable (before was set by the arm).
+  local deadline = child.lua([[
+    local st = _G.spawned[501].batch.child_states[501]
+    vim.wait(80)
+    local before = st.grace_deadline
+    st.rearm_cb({})
+    return { before = before, after = st.grace_deadline }
+  ]])
+  expect.equality(true, deadline.after > deadline.before, "re-arm must extend grace_deadline to now + interval")
+
+  -- Keep the user "active": with grace=250ms a single re-arm only extends
+  -- the window by 250ms, so the user must keep typing. Re-arm on a cadence
+  -- shorter than the grace interval; the window must stay alive the whole
+  -- time (no expiry, no delivery). The re-arms and the sample run inside one
+  -- child chunk so the child clock is consistent.
+  local after = child.lua([[
+    local st = _G.spawned[501].batch.child_states[501]
+    for _ = 1, 4 do
+      vim.wait(120)
+      st.rearm_cb({})
+    end
+    return {
+      pending = _G.spawned[501].batch.pending,
+      in_grace = st.in_grace,
+      deadline_ahead_ns = st.grace_deadline - vim.uv.hrtime(),
+    }
+  ]])
+  expect.equality(after.pending, 2, "a re-armed grace must not expire while the user keeps typing")
+  expect.equality(after.in_grace, true, "grace must still be running after repeated re-arms")
+  expect.equality(true, after.deadline_ahead_ns > 0, "the re-armed deadline must be in the future")
+  expect.equality(parent_msgs(), 0, "no delivery while the re-armed grace is running")
+
+  -- The user submits: the grace cancels and the re-arm group is removed.
+  fire_child("on_resumed", 501)
+  local cancelled = child.lua([[
+    local st = _G.spawned[501].batch.child_states[501]
+    return { in_grace = st.in_grace, rearm_aug = st.rearm_aug, rearm_cb = st.rearm_cb }
+  ]])
+  expect.equality(cancelled.in_grace, false, "resume must cancel the grace")
+  expect.equality(cancelled.rearm_aug, nil, "cancelling the grace must remove the re-arm augroup")
+  expect.equality(cancelled.rearm_cb, nil, "cancelling the grace must clear the re-arm callback")
+end
+
+T["tools"]["async: late listener is a no-op for a child that never entered grace"] = function()
+  inject_mocked_runtime()
+  install_delivery_spy()
+  child.lua([[
+    local config = require("hive.config")
+    config.setup({ tools = { async_delivery = true, interrupt_grace_ms = 250 } })
+  ]])
+  dispatch_batch("explorer", "analyzer")
+
+  -- Child A is interrupted and its grace expires...
+  fire_child("on_stopped", 501)
+  vim.wait(600)
+  expect.equality(
+    child.lua_get("_G.spawned[501].batch.child_states[501].late_cb ~= nil"),
+    true,
+    "grace expiry arms the late listener for child A"
+  )
+
+  -- ...while child B (never stopped) completes normally.
+  fire_child("on_done", 502)
+  local st2 = child.lua([[
+    local st = _G.spawned[502].batch.child_states[502]
+    return { late_aug = st.late_aug, late_cb = st.late_cb, late_delivered = st.late_delivered }
+  ]])
+  expect.equality(st2.late_aug, nil, "no late listener may be armed for a child that never entered grace")
+  expect.equality(st2.late_cb, nil, "no late callback may be stored for a child that never entered grace")
+  expect.equality(st2.late_delivered, false, "late_delivered stays false for a normally completed child")
+  expect.equality(parent_msgs(), 2, "A: expiry error + B: normal result")
+  local b = parent_msg(2)
+  expect.equality(true, b:find("Result from 502", 1, true) ~= nil, "child B's normal delivery must carry its result")
+  expect.equality(
+    true,
+    b:find("late — the child finished after the grace expiry", 1, true) == nil,
+    "child B's delivery must NOT be flagged late"
+  )
+  expect.equality(
+    true,
+    b:find("Batch complete: 1 succeeded, 1 failed", 1, true) ~= nil,
+    "the batch closes with one success and one expired failure"
+  )
+
+  -- Guard against a false late delivery: no late_cb exists for child B to
+  -- invoke.
+  expect.equality(
+    child.lua_get("_G.spawned[502].batch.child_states[502].late_cb == nil"),
+    true,
+    "there is no late callback to accidentally fire for child B"
+  )
 end
 
 return T
