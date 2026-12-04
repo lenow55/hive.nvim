@@ -64,6 +64,9 @@ local SUSPICIOUS_FAST_MS = 2000
 ---so a legitimate expiry can see hrtime slightly behind its own deadline.
 ---A genuine re-arm moves the deadline a full grace_ms (>> this) ahead, so
 ---the stale callback is still caught.
+---INVARIANT: this guard requires interrupt_grace_ms > 120 ms — a re-arm
+---always moves the deadline a full grace_ms into the future, and below
+---120 ms the tolerance could let a stale fire through the guard.
 local GRACE_EXPIRY_STALE_TOLERANCE_NS = 120 * 1000000
 local normalize_tasks
 
@@ -546,12 +549,14 @@ function TaskBatch:stop_child_grace_timer(child_bufnr)
 end
 
 ---Re-arm (extend) the grace window from now. Used by the initial arming
----(via the caller) and by user-activity signals. Returns true when the
----deadline was extended.
+---(via the caller), by user-activity signals, and by a NEW API error that
+---lands while the window runs. Returns true when the deadline was
+---extended.
 ---@param child_bufnr number
 ---@param reason? string "initial" for the first arm (announced by
----enter_grace's "armed" line); anything else/omitted logs the
----(user activity) re-arm.
+---enter_grace's "armed" line); "error" for a new API error (logged as such,
+---not user activity); anything else/omitted logs the (user activity)
+---re-arm.
 ---@return boolean extended
 function TaskBatch:rearm_grace(child_bufnr, reason)
   local state = self.child_states and self.child_states[child_bufnr]
@@ -570,10 +575,23 @@ function TaskBatch:rearm_grace(child_bufnr, reason)
 
   local task_def = self.tasks[state.task_index]
   -- The initial arm is announced by enter_grace's "grace window (Nms) armed"
-  -- line; only a genuine user-activity re-arm logs the (user activity)
-  -- message (no user activity has happened yet for the first arm).
+  -- line; a new API error is logged as such (defect D4: it is NOT user
+  -- activity); only a genuine user-activity re-arm logs the (user activity)
+  -- message.
   if reason ~= "initial" then
-    log:info("[Task] child=%d Subagent '%s' grace window re-armed (user activity)", child_bufnr, task_def.subagent_type)
+    if reason == "error" then
+      log:info(
+        "[Task] child=%d Subagent '%s' grace window re-armed (new API error)",
+        child_bufnr,
+        task_def.subagent_type
+      )
+    else
+      log:info(
+        "[Task] child=%d Subagent '%s' grace window re-armed (user activity)",
+        child_bufnr,
+        task_def.subagent_type
+      )
+    end
   end
   return true
 end
@@ -736,7 +754,12 @@ function TaskBatch:enter_grace(child_bufnr, task_index)
     end
   end
 
-  log:info("[Task] Subagent '%s' interrupted; grace window (%dms) armed", task_def.subagent_type, grace_ms)
+  log:info(
+    "[Task] child=%d Subagent '%s' interrupted; grace window (%dms) armed",
+    child_bufnr,
+    task_def.subagent_type,
+    grace_ms
+  )
 
   safe_notify(
     fmt(
@@ -1107,10 +1130,41 @@ function TaskBatch:setup_child_listeners(child_bufnr, child_chat, task_index)
           return
         end
 
-        -- The child is in an interrupt grace window (stop or API error):
-        -- the scheduled ChatDone(stopped) that follows ChatStopped arrives
-        -- here. Absorb it — the grace timer decides the child's fate.
-        if child_state and child_state.in_grace then return end
+        -- Grace window running: distinguish the three kinds of ChatDone.
+        -- status is read from the on_completed capture (the core resets
+        -- chat.status to "" before firing ChatDone).
+        local completed = child_state and child_state.last_completed
+        local completed_status = completed and completed.status
+
+        if child_state and child_state.in_grace then
+          if completed_status == "success" then
+            -- A GENUINE completion while the window runs (e.g. the user's
+            -- resumed request finished): the result must not be lost.
+            -- Cancel the grace and fall through to normal completion below.
+            log:info(
+              "[Task] child=%d Subagent '%s' finished with a result during the grace window; delivering",
+              child_bufnr,
+              task_def.subagent_type
+            )
+            batch:cancel_grace(child_bufnr)
+          elseif completed_status == "error" then
+            -- A new API error: the window is re-armed (repeatable grace).
+            local extended = batch:rearm_grace(child_bufnr, "error")
+            if not extended then
+              -- Grace was disabled meanwhile (interrupt_grace_ms <= 0): fail immediately.
+              hierarchy.set_status(child_bufnr, "failed")
+            end
+            child_state.was_stopped = true
+            return
+          else
+            -- "cancelling" (the scheduled ChatDone(stopped) after the user
+            -- stop) or nil (no capture): absorb — the grace timer decides.
+            if completed_status == "cancelling" then
+              log:debug("[Task] child=%d stale ChatDone(stopped) absorbed (grace running)", child_bufnr)
+            end
+            return
+          end
+        end
 
         local ok, err = pcall(function()
           -- chat.status is already "" here: the core's Chat:finish() resets it
@@ -1252,7 +1306,7 @@ function TaskBatch:setup_child_listeners(child_bufnr, child_chat, task_index)
         -- Note: ChatSubmitted also fires on the initial spawn submit, where
         -- in_grace is false and cancel_grace is a no-op.
         batch:cancel_grace(child_bufnr)
-        log:info("[Task] Subagent '%s' resumed by user", task_def.subagent_type)
+        log:info("[Task] child=%d Subagent '%s' resumed (ChatSubmitted)", child_bufnr, task_def.subagent_type)
       end,
 
       on_closed = function()

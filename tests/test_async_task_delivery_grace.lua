@@ -627,6 +627,153 @@ T["tools"]["async: grace on API error — pre-reset on_completed(status=error) a
   )
 end
 
+T["tools"]["async: ChatDone(status=success) during grace delivers the real result"] = function()
+  inject_mocked_runtime()
+  install_delivery_spy()
+  child.lua([[
+    local config = require("hive.config")
+    config.setup({ tools = { async_delivery = true, interrupt_grace_ms = 250 } })
+  ]])
+  local result = dispatch_batch("explorer", "analyzer")
+  local batch_id = result.dispatch.data:match("batch=(task_[%d_]+)")
+  expect.equality(true, batch_id ~= nil, "dispatch marker must contain batch=<id>")
+
+  fire_child("on_stopped", 501)
+  expect.equality(
+    child.lua_get("_G.spawned[501].batch.child_states[501].in_grace"),
+    true,
+    "grace must be armed after stop"
+  )
+
+  -- The user's resumed request GENUINELY finishes while the window runs:
+  -- the core captures the pre-reset status via on_completed, resets
+  -- chat.status to "", then fires ChatDone. The real result must not be
+  -- lost to the grace window.
+  child.lua([[
+    local chat = _G.spawned[501].chat
+    chat.status = "success"
+    for _, cb in ipairs(chat.callbacks.on_completed or {}) do
+      cb(chat, { status = "success" })
+    end
+    chat.status = ""
+  ]])
+  fire_child("on_done", 501)
+  local delivered = child.lua([[
+    local st = _G.spawned[501].batch.child_states[501]
+    return {
+      pending = _G.spawned[501].batch.pending,
+      in_grace = st.in_grace,
+      rearm_aug = st.rearm_aug,
+    }
+  ]])
+  expect.equality(delivered.pending, 1, "a success ChatDone during grace must complete the child")
+  expect.equality(delivered.in_grace, false, "a real result must cancel the grace window")
+  expect.equality(delivered.rearm_aug, nil, "cancelling the grace must remove the re-arm augroup")
+  expect.equality(parent_msgs(), 1, "the real result must be delivered as its own per-child message")
+  local text = parent_msg(1)
+  expect.equality(
+    true,
+    text:find("Result from 501", 1, true) ~= nil,
+    "the delivery must carry the child's real result, got: " .. text
+  )
+  expect.equality(
+    #{ text:gmatch("<subagent_result") },
+    1,
+    "the delivery must carry exactly one <subagent_result> block"
+  )
+  expect.equality(
+    true,
+    text:find("[task_result batch=" .. batch_id .. " agent=explorer]", 1, true) ~= nil,
+    "the delivery must carry the per-child tag, got: " .. text
+  )
+  expect.equality(true, text:find("[ERROR]", 1, true) == nil, "a success during grace is not [ERROR]")
+  expect.equality(
+    true,
+    text:find("late — the child finished after the grace expiry", 1, true) == nil,
+    "an in-grace delivery must NOT be flagged late, got: " .. text
+  )
+  expect.equality(true, text:find("Batch complete", 1, true) == nil, "not the last child: no batch-close line")
+
+  -- The other child finishes normally: the batch closes all-success.
+  fire_child("on_done", 502)
+  expect.equality(parent_msgs(), 2, "the last child must deliver its own result")
+  expect.equality(child.lua_get("_G.spawned[502].batch.pending"), 0, "the batch must close on the last child")
+  expect.equality(
+    true,
+    parent_msg(2):find("Batch complete: 2 succeeded, 0 failed", 1, true) ~= nil,
+    "the batch must close with both children succeeded, got: " .. parent_msg(2)
+  )
+end
+
+T["tools"]["async: ChatDone(status=error) during grace re-arms the window (repeatable grace)"] = function()
+  inject_mocked_runtime()
+  install_delivery_spy()
+  child.lua([[
+    local config = require("hive.config")
+    config.setup({ tools = { async_delivery = true, interrupt_grace_ms = 250 } })
+  ]])
+  dispatch_batch("explorer", "analyzer")
+
+  fire_child("on_stopped", 501)
+  local deadline_after_stop = child.lua_get("_G.spawned[501].batch.child_states[501].grace_deadline")
+  expect.equality(true, deadline_after_stop ~= nil, "grace_deadline must be set after the stop")
+
+  -- A NEW API error lands while the window runs (the network drops again
+  -- mid-resume): the window must be RE-ARMED — repeatable grace.
+  child.lua([[
+    local chat = _G.spawned[501].chat
+    chat.status = "error"
+    for _, cb in ipairs(chat.callbacks.on_completed or {}) do
+      cb(chat, { status = "error", error = "network down again" })
+    end
+    chat.status = ""
+  ]])
+  fire_child("on_done", 501)
+  local rearmed = child.lua([[
+    local st = _G.spawned[501].batch.child_states[501]
+    return {
+      in_grace = st.in_grace,
+      deadline = st.grace_deadline,
+      pending = _G.spawned[501].batch.pending,
+    }
+  ]])
+  expect.equality(rearmed.in_grace, true, "a new error during grace must keep the window armed")
+  expect.equality(true, rearmed.deadline > deadline_after_stop, "a new error during grace must extend grace_deadline")
+  expect.equality(rearmed.pending, 2, "the error during grace must not complete the child")
+  expect.equality(parent_msgs(), 0, "the error during grace must not deliver anything")
+
+  -- No resume: the RE-ARMED window expires -> the expiry error is
+  -- delivered exactly once.
+  vim.wait(600)
+  local expired = child.lua([[
+    local st = _G.spawned[501].batch.child_states[501]
+    return {
+      pending = _G.spawned[501].batch.pending,
+      in_grace = st.in_grace,
+    }
+  ]])
+  expect.equality(expired.pending, 1, "the re-armed window must still expire and fail the child")
+  expect.equality(expired.in_grace, false, "grace must be cleared after the re-armed window expires")
+  expect.equality(parent_msgs(), 1, "the expiry error must be delivered exactly once")
+  local text = parent_msg(1)
+  expect.equality(true, text:find("[ERROR]", 1, true) ~= nil, "the expiry error must be flagged [ERROR]")
+  expect.equality(
+    true,
+    text:find("was interrupted (stopped or API error) and not resumed within 0s", 1, true) ~= nil,
+    "the expiry text must state the interrupt, got: " .. text
+  )
+
+  -- The batch still closes via the other child.
+  fire_child("on_done", 502)
+  expect.equality(parent_msgs(), 2, "the second child must deliver its own result")
+  expect.equality(child.lua_get("_G.spawned[502].batch.pending"), 0, "the batch must close on the last child")
+  expect.equality(
+    true,
+    parent_msg(2):find("Batch complete: 1 succeeded, 1 failed", 1, true) ~= nil,
+    "the batch must close with one success and one failure"
+  )
+end
+
 T["tools"]["async: stale ChatDone after resume (in-flight request) is dropped"] = function()
   inject_mocked_runtime()
   install_delivery_spy()
