@@ -1,5 +1,14 @@
 # Changelog
 
+## [3.1.1](https://github.com/lenow55/hive.nvim/compare/v3.1.0...v3.1.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **subagent:** decide ChatDone during grace — deliver success, re-arm on error, absorb cancelling ([71bc76b](https://github.com/lenow55/hive.nvim/commit/71bc76b7cf17bdffefe94cdb5b9d182665c94ef7))
+* **subagent:** grace re-arm on real user input only + debounce ([ad09d7b](https://github.com/lenow55/hive.nvim/commit/ad09d7b827ef100e20ae306fb202b6758120ee8c))
+* **subagent:** run grace expiry in normal context, drop stale re-arm fires, guarantee batch cleanup ([36df822](https://github.com/lenow55/hive.nvim/commit/36df82216ecae0161c3502e4edaf0a45b14aaee4))
+
 ## [3.1.0](https://github.com/lenow55/hive.nvim/compare/v3.0.0...v3.1.0) (2026-12-03)
 
 
