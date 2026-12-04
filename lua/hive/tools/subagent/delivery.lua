@@ -105,34 +105,49 @@ function M.request_delivery(chat, id, result, is_error, opts)
   -- autocmd leaks for closed chats.
   -- Note: nvim_buf_delete fires BufWipeout (not BufDelete, which only :bdelete
   -- raises), so the self-cleanup listens for BufWipeout.
-  local aug = api.nvim_create_augroup("HiveTaskDelivery:" .. chat.bufnr, { clear = true })
-  api.nvim_create_autocmd("BufWipeout", {
-    group = aug,
-    buffer = chat.bufnr,
-    callback = function()
-      -- Parent chat is gone: drop queued results and the delivery listener.
-      pending_results[chat] = nil
-      vim.schedule(function()
-        pcall(api.nvim_del_augroup_by_id, aug)
-      end)
-    end,
-  })
-  api.nvim_create_autocmd("User", {
-    group = aug,
-    pattern = "CodeCompanionChatDone",
-    callback = function(ev)
-      if not ev.data or ev.data.bufnr ~= chat.bufnr then return end
-      vim.schedule(function()
-        if not api.nvim_buf_is_valid(chat.bufnr) then return end
-        -- Make sure the chat object is still the registered one for this
-        -- buffer before we touch it.
-        local Chat = require("codecompanion.interactions.chat")
-        local current = Chat.buf_get_chat(chat.bufnr)
-        if current ~= chat then return end
-        deliver_next(current)
-      end)
-    end,
-  })
+  --
+  -- The augroup/autocmd creation is pcall'd: a fast-context caller (a uv
+  -- timer callback) would make these nvim_* calls throw E5560. That path
+  -- should not exist anymore (grace expiry is schedule_wrapped), but a
+  -- fast-context caller must not crash the delivery path. The idle
+  -- "deliver right away" path below only needs the queue, not the listener,
+  -- so it stays after this block and still runs on failure.
+  local ok_aug, aug = pcall(api.nvim_create_augroup, "HiveTaskDelivery:" .. chat.bufnr, { clear = true })
+  if ok_aug and aug then
+    api.nvim_create_autocmd("BufWipeout", {
+      group = aug,
+      buffer = chat.bufnr,
+      callback = function()
+        -- Parent chat is gone: drop queued results and the delivery listener.
+        pending_results[chat] = nil
+        vim.schedule(function()
+          pcall(api.nvim_del_augroup_by_id, aug)
+        end)
+      end,
+    })
+    api.nvim_create_autocmd("User", {
+      group = aug,
+      pattern = "CodeCompanionChatDone",
+      callback = function(ev)
+        if not ev.data or ev.data.bufnr ~= chat.bufnr then return end
+        vim.schedule(function()
+          if not api.nvim_buf_is_valid(chat.bufnr) then return end
+          -- Make sure the chat object is still the registered one for this
+          -- buffer before we touch it.
+          local Chat = require("codecompanion.interactions.chat")
+          local current = Chat.buf_get_chat(chat.bufnr)
+          if current ~= chat then return end
+          deliver_next(current)
+        end)
+      end,
+    })
+  else
+    log:warn(
+      "Could not arm the delivery listener for %s (%s); delivering only when the parent is idle via the queue",
+      id,
+      aug
+    )
+  end
 
   if chat_is_idle(chat) then
     -- No LLM turn and no pending tool batch: deliver right away.

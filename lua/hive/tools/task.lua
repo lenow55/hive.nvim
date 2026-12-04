@@ -59,6 +59,12 @@ local ICONS = {
 local AGENT_ICONS = { ICONS.explorer, ICONS.general, ICONS.analyzer, ICONS.default }
 
 local SUSPICIOUS_FAST_MS = 2000
+---Tolerance for the stale grace-expiry guard: the grace timer fires off
+---libuv's loop clock, which can lag real hrtime by sub-millisecond amounts,
+---so a legitimate expiry can see hrtime slightly behind its own deadline.
+---A genuine re-arm moves the deadline a full grace_ms (>> this) ahead, so
+---the stale callback is still caught.
+local GRACE_EXPIRY_STALE_TOLERANCE_NS = 120 * 1000000
 local normalize_tasks
 
 -- ============================================================================
@@ -311,8 +317,8 @@ function TaskBatch:build_child_lines(spinner_char)
       local status_icon
       local status_text
       if snapshot_status == "success" then
-        local duration_str =
-          child_state.final_duration_ms and utils.format_duration(child_state.final_duration_ms) or "—"
+        local duration_str = child_state.final_duration_ms and utils.format_duration(child_state.final_duration_ms)
+          or "—"
         status_icon = utils.STATUS_ICONS.completed
         status_text = fmt("Done (%d tools, %s)", child_state.final_tools or 0, duration_str)
       elseif child_state.final_session_status == "cancelled" then
@@ -543,8 +549,11 @@ end
 ---(via the caller) and by user-activity signals. Returns true when the
 ---deadline was extended.
 ---@param child_bufnr number
+---@param reason? string "initial" for the first arm (announced by
+---enter_grace's "armed" line); anything else/omitted logs the
+---(user activity) re-arm.
 ---@return boolean extended
-function TaskBatch:rearm_grace(child_bufnr)
+function TaskBatch:rearm_grace(child_bufnr, reason)
   local state = self.child_states and self.child_states[child_bufnr]
   if not state or not state.in_grace then return false end
 
@@ -560,7 +569,12 @@ function TaskBatch:rearm_grace(child_bufnr)
   state.last_rearm_at = vim.uv.hrtime()
 
   local task_def = self.tasks[state.task_index]
-  log:info("[Task] child=%d Subagent '%s' grace window re-armed (user activity)", child_bufnr, task_def.subagent_type)
+  -- The initial arm is announced by enter_grace's "grace window (Nms) armed"
+  -- line; only a genuine user-activity re-arm logs the (user activity)
+  -- message (no user activity has happened yet for the first arm).
+  if reason ~= "initial" then
+    log:info("[Task] child=%d Subagent '%s' grace window re-armed (user activity)", child_bufnr, task_def.subagent_type)
+  end
   return true
 end
 
@@ -589,16 +603,49 @@ function TaskBatch:enter_grace(child_bufnr, task_index)
 
   local batch = self
 
-  -- One closure, reused for the initial start and every re-arm: `state`
-  -- mutates in place, so a single on_timeout closure is always current.
-  local function on_grace_timeout()
+  -- One expiry body, owned by the child state. The raw closure runs the
+  -- bookkeeping and delivery; it is stored schedule-wrapped on the state
+  -- (state.grace_timeout_cb) and every timer:start (initial arm + re-arm)
+  -- reuses that one wrapped reference.
+  --
+  -- WHY wrapped: the grace timer's on_timeout fires in a uv timer callback,
+  -- a fast event context on Neovim 0.12.6 where the delivery path's nvim_*
+  -- buffer/autocmd calls throw E5560. schedule_wrap defers the body onto the
+  -- event loop (a normal context). The one-tick delay is immaterial: the
+  -- expiry is already ~grace_ms late by definition.
+  local function raw_expiry()
+    -- Stale guard (epoch pattern): if a re-arm (user activity) extended the
+    -- deadline after this timer was scheduled, this is a stale callback.
+    -- Leave the re-armed window untouched and drop — a PURE no-op (no state
+    -- writes): the re-arm already owns the new deadline, and wiping it would
+    -- kill the live re-armed window.
+    --
+    -- The deadline is compared against vim.uv.hrtime() with a small tolerance
+    -- (GRACE_EXPIRY_STALE_TOLERANCE_NS): the timer fires off libuv's own loop
+    -- clock, which can lag real hrtime by sub-millisecond amounts, so a
+    -- legitimate expiry can see hrtime a hair BEHIND its own deadline. The
+    -- tolerance absorbs that clock skew; a genuine re-arm moves the deadline
+    -- a full grace_ms ahead (>> tolerance), so the stale callback is still
+    -- caught.
+    if
+      not state.in_grace
+      or not state.grace_deadline
+      or state.grace_deadline > vim.uv.hrtime() + GRACE_EXPIRY_STALE_TOLERANCE_NS
+    then
+      return
+    end
+
     state.grace_timer = nil
     if state.completed then return end
     state.in_grace = false
     state.grace_deadline = nil
     state.was_stopped = false
 
-    log:warn("[Task] Subagent '%s' grace expired without resume; marking failed", task_def.subagent_type)
+    log:warn(
+      "[Task] child=%d Subagent '%s' grace expired without resume; marking failed",
+      child_bufnr,
+      task_def.subagent_type
+    )
     pcall(require("hive.agents.hierarchy").set_status, child_bufnr, "failed")
 
     safe_notify(
@@ -625,25 +672,30 @@ function TaskBatch:enter_grace(child_bufnr, task_index)
     -- request in its own chat AFTER the batch has closed: catch that
     -- ChatDone and deliver the result late instead of losing it.
     --
-    -- Deferred onto the event loop: this runs in the uv timer callback, a
-    -- fast event context where nvim_create_augroup/nvim_create_autocmd (used
-    -- to arm the listener) throw E5560. A scheduled callback runs in a
-    -- normal context where they are allowed; the one-tick delay is
-    -- immaterial (the child's ChatDone arrives much later, if at all).
+    -- Deferred onto the event loop (this already runs in a normal context —
+    -- see the schedule_wrap note above): arm_late_listener's
+    -- nvim_create_augroup/nvim_create_autocmd are only allowed there, and
+    -- the one-tick delay is immaterial (the child's ChatDone arrives much
+    -- later, if at all).
     pcall(vim.schedule, function()
       pcall(batch.arm_late_listener, batch, child_bufnr, task_index)
     end)
   end
 
-  -- One expiry body, owned by the child state: the initial arm and every
-  -- re-arm restart the SAME stored closure (state mutates in place, so it
-  -- is always current).
-  state.grace_timeout_cb = on_grace_timeout
+  -- One wrapped expiry closure, stored on the child state: the initial arm
+  -- and every re-arm restart the SAME stored reference (state mutates in
+  -- place, so it is always current), and tests can hold one reference.
+  -- schedule_wrap so the body runs in a normal context, never in the uv
+  -- timer callback (fast event context).
+  state.grace_timeout_cb = vim.schedule_wrap(raw_expiry)
   state.grace_timer = vim.uv.new_timer()
 
   -- Initial arming is a re-arm from now: it sets the deadline, the timer
-  -- and last_rearm_at (the typing debounce is measured from here).
-  self:rearm_grace(child_bufnr)
+  -- and last_rearm_at (the typing debounce is measured from here). The
+  -- "initial" reason keeps the (user activity) re-arm log line reserved for
+  -- genuine user activity — this first arm announces itself as the
+  -- "grace window (Nms) armed" line below.
+  self:rearm_grace(child_bufnr, "initial")
 
   -- User-activity re-arm: only REAL user input extends the window while it
   -- runs — InsertEnter (the user entered insert mode in the child chat: a
@@ -888,14 +940,17 @@ function TaskBatch:on_task_complete(child_bufnr, task_index, status, data, tool_
           #self.results - success_count,
           self.batch_id
         )
-      require("hive.tools.subagent.delivery").request_delivery(
+      local ok, err = pcall(
+        require("hive.tools.subagent.delivery").request_delivery,
         self.parent_chat,
         self.batch_id,
         text,
         status ~= "success",
         { tag_prefix = "[task_result batch=%s agent=" .. result.agent .. "]" }
       )
-
+      if not ok then
+        log:error("[Task] child=%d batch=%s batch-close delivery failed: %s", child_bufnr, self.batch_id, err)
+      end
       self:cleanup()
     else
       -- Blocking mode: deliver the consolidated result to the callback.
@@ -938,13 +993,15 @@ function TaskBatch:on_task_complete(child_bufnr, task_index, status, data, tool_
     -- result as its own message (a fast agent no longer waits for the slow
     -- one). The batch-complete line is appended by the last child only.
     local result = self.results[task_index]
-    require("hive.tools.subagent.delivery").request_delivery(
+    local ok, err = pcall(
+      require("hive.tools.subagent.delivery").request_delivery,
       self.parent_chat,
       self.batch_id,
       format_child_block(result),
       status ~= "success",
       { tag_prefix = "[task_result batch=%s agent=" .. result.agent .. "]" }
     )
+    if not ok then log:error("[Task] child=%d batch=%s delivery failed: %s", child_bufnr, self.batch_id, err) end
   end
 end
 

@@ -1061,4 +1061,183 @@ T["tools"]["async: late listener is a no-op for a child that never entered grace
   )
 end
 
+-- The D3 path (stale grace-expiry callback racing a user-activity re-arm) is
+-- reproduced WITHOUT a timer: st.grace_timeout_cb is the one closure every
+-- timer start uses (initial arm + re-arm), so calling it directly simulates a
+-- fire queued before the re-arm ran.
+T["tools"]["async: a stale grace-expiry callback after a re-arm is a no-op"] = function()
+  inject_mocked_runtime()
+  install_delivery_spy()
+  child.lua([[
+    local config = require("hive.config")
+    config.setup({ tools = { async_delivery = true, interrupt_grace_ms = 250, grace_rearm_debounce_ms = 100 } })
+  ]])
+  dispatch_batch("explorer", "analyzer")
+
+  fire_child("on_stopped", 501)
+  local armed = child.lua([[
+    local st = _G.spawned[501].batch.child_states[501]
+    return {
+      in_grace = st.in_grace,
+      deadline_set = st.grace_deadline ~= nil,
+      timeout_cb = st.grace_timeout_cb ~= nil,
+      rearm_cb = st.rearm_cb ~= nil,
+    }
+  ]])
+  expect.equality(armed.in_grace, true, "grace must be armed after stop")
+  expect.equality(armed.deadline_set, true, "grace_deadline must be set when grace is armed")
+  expect.equality(armed.timeout_cb, true, "enter_grace must store the (wrapped) expiry closure on the child state")
+  expect.equality(armed.rearm_cb, true, "enter_grace must store the user-activity re-arm callback")
+
+  -- Past the debounce (100ms, measured from the initial arm) but before the
+  -- grace (250ms) expires: the keystroke re-arms. The timer is stopped +
+  -- restarted in place, same object. (Timer identity is compared INSIDE the
+  -- chunk — a uv timer is userdata and cannot cross the child boundary.)
+  local rearm = child.lua([[
+    local st = _G.spawned[501].batch.child_states[501]
+    vim.wait(130)
+    local before_deadline = st.grace_deadline
+    local before_timer = st.grace_timer
+    st.rearm_cb({})
+    return {
+      before_deadline = before_deadline,
+      after_deadline = st.grace_deadline,
+      same_timer = (st.grace_timer == before_timer),
+      pending = _G.spawned[501].batch.pending,
+    }
+  ]])
+  expect.equality(true, rearm.after_deadline > rearm.before_deadline, "the keystroke must extend grace_deadline")
+  expect.equality(true, rearm.same_timer, "re-arm reuses the SAME timer object (stop+start, no new timer)")
+  expect.equality(rearm.pending, 2, "the re-arm must not complete the batch")
+  expect.equality(parent_msgs(), 0, "no delivery while the grace is running")
+
+  -- Simulate the stale callback: the pre-re-arm fire queued before the
+  -- re-arm ran. Calling the stored closure (it is schedule_wrapped, so the
+  -- body runs on a later event-loop turn — wait before asserting) must be a
+  -- PURE no-op: it must not touch the re-armed window.
+  child.lua([[
+    local st = _G.spawned[501].batch.child_states[501]
+    st.grace_timeout_cb()
+  ]])
+  local stale = child.lua([[
+    local st = _G.spawned[501].batch.child_states[501]
+    vim.wait(100)
+    return {
+      in_grace = st.in_grace,
+      deadline = st.grace_deadline,
+      pending = _G.spawned[501].batch.pending,
+    }
+  ]])
+  expect.equality(stale.in_grace, true, "a stale expiry after a re-arm must not end the grace")
+  expect.equality(
+    true,
+    stale.deadline == rearm.after_deadline,
+    "a stale expiry must not touch grace_deadline (the re-arm owns the new deadline)"
+  )
+  expect.equality(stale.pending, 2, "a stale expiry must not complete the child")
+  expect.equality(parent_msgs(), 0, "a stale expiry must not deliver anything")
+
+  -- Wait out the RE-ARMED window: the expiry fires exactly once.
+  vim.wait(400)
+  local expired = child.lua([[
+    local st = _G.spawned[501].batch.child_states[501]
+    return {
+      pending = _G.spawned[501].batch.pending,
+      in_grace = st.in_grace,
+    }
+  ]])
+  expect.equality(expired.pending, 1, "the re-armed window must still expire and fail the child")
+  expect.equality(expired.in_grace, false, "grace must be cleared after the re-armed window expires")
+  expect.equality(parent_msgs(), 1, "exactly ONE delivery (the re-armed expiry, not the stale callback)")
+  local text = parent_msg(1)
+  expect.equality(true, text:find("[ERROR]", 1, true) ~= nil, "the re-armed expiry must deliver the [ERROR] result")
+  expect.equality(
+    true,
+    text:find("was interrupted (stopped or API error) and not resumed within 0s", 1, true) ~= nil,
+    "the re-armed expiry must carry the interrupt text, got: " .. text
+  )
+end
+
+T["tools"]["async: a child can complete only once (idempotency through state)"] = function()
+  inject_mocked_runtime()
+  install_delivery_spy()
+  child.lua([[
+    local config = require("hive.config")
+    config.setup({ tools = { async_delivery = true, interrupt_grace_ms = 250 } })
+  ]])
+  dispatch_batch("explorer", "analyzer")
+
+  -- Child 501 is interrupted and its grace expires -> it completes once.
+  fire_child("on_stopped", 501)
+  vim.wait(600)
+  expect.equality(
+    child.lua_get("_G.spawned[501].batch.pending"),
+    1,
+    "grace expiry must complete the interrupted child once"
+  )
+  expect.equality(parent_msgs(), 1, "the grace-expiry error is the one delivery for child 501")
+
+  -- A late ChatDone (the interrupted request really finishing) arrives AFTER
+  -- the child has completed: it must be a no-op (the completed flag guards it).
+  fire_child("on_done", 502)
+  local b = child.lua_get("_G.spawned[502].batch.pending")
+  expect.equality(b, 0, "the batch closes on the last child")
+  expect.equality(parent_msgs(), 2, "child 502's result is the second delivery")
+  fire_child("on_done", 501)
+  local after = child.lua_get("_G.spawned[501].batch.pending")
+  expect.equality(after, 0, "a second on_done on an already-completed child must not change the pending count")
+  expect.equality(parent_msgs(), 2, "a second on_done must not deliver anything extra")
+end
+
+T["tools"]["async: the batch closes and the board section is removed even when the final delivery fails"] = function()
+  inject_mocked_runtime()
+  -- The delivery module throws: request_delivery blows up. The batch-close
+  -- path must survive it — pcall-guard the delivery and still run
+  -- self:cleanup() so the batch (and its status-board section) is removed.
+  child.lua([[
+    package.loaded["hive.tools.task"] = nil
+    package.loaded["hive.tools.subagent.delivery"] = {
+      request_delivery = function(...) error("boom") end,
+    }
+  ]])
+  child.lua([[
+    local config = require("hive.config")
+    config.setup({ tools = { async_delivery = true, interrupt_grace_ms = 250 } })
+  ]])
+  dispatch_batch("explorer", "analyzer")
+  local parent_bufnr = child.lua_get("_G.test_parent.bufnr")
+  -- The board section is registered on dispatch (real status board, real
+  -- parent buffer).
+  local before = child.lua(string.format(
+    [[
+    local board = require("hive.tools.subagent.status_board")._boards
+    return { registered = board[%d] ~= nil, closed = _G.spawned[501].batch._closed }
+  ]],
+    parent_bufnr
+  ))
+  expect.equality(before.registered, true, "the batch section must be on the parent board before completion")
+  expect.equality(before.closed, false, "the batch must not be closed before its children finish")
+
+  -- Both children complete; each delivery throws. The pcall must swallow it
+  -- and the batch must still close (last child) — the board section removed.
+  fire_child("on_done", 501)
+  fire_child("on_done", 502)
+  local after = child.lua(string.format(
+    [[
+    local board = require("hive.tools.subagent.status_board")._boards
+    return {
+      closed = _G.spawned[502].batch._closed,
+      board_gone = board[%d] == nil,
+    }
+  ]],
+    parent_bufnr
+  ))
+  expect.equality(after.closed, true, "a failed final delivery must not prevent batch cleanup")
+  expect.equality(
+    after.board_gone,
+    true,
+    "a failed final delivery must still remove the status-board section (the D3 symptom was it surviving forever)"
+  )
+end
+
 return T
