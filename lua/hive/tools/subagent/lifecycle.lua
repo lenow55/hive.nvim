@@ -235,6 +235,7 @@ end
 ---@field on_done? fun(event: table)
 ---@field on_stopped? fun(event: table)
 ---@field on_resumed? fun(event: table) Fired on CodeCompanionChatSubmitted (user re-submit of the child chat; also fires once on the initial spawn submit)
+---@field on_request_started? fun(event: table) Fired on CodeCompanionRequestStarted — carries the child bufnr and is emitted for ANY real HTTP request of the child chat (manual submit, agent-loop auto-continuation). The reliable "this child is working again" signal.
 ---@field on_closed? fun(event: table)
 
 ---Setup event listeners for a child chat
@@ -264,6 +265,7 @@ function M.setup_listeners(args)
     CodeCompanionChatDone = "on_done",
     CodeCompanionChatStopped = "on_stopped",
     CodeCompanionChatSubmitted = "on_resumed",
+    CodeCompanionRequestStarted = "on_request_started",
     CodeCompanionChatClosed = "on_closed",
   }
 

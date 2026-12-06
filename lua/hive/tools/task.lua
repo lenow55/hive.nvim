@@ -1309,6 +1309,26 @@ function TaskBatch:setup_child_listeners(child_bufnr, child_chat, task_index)
         log:info("[Task] child=%d Subagent '%s' resumed (ChatSubmitted)", child_bufnr, task_def.subagent_type)
       end,
 
+      -- The reliable "the child is working again" signal. ChatSubmitted (the
+      -- resume signal above) is intent-only: it is skipped by Chat:submit's
+      -- early returns (already-in-progress, context compaction) and does not
+      -- necessarily arrive on the agent loop's auto-continuation
+      -- (after_tools -> submit({auto_submit=true})). RequestStarted is emitted
+      -- from the HTTP layer for ANY real request of this child buffer
+      -- (codecompanion/http.lua), so it closes the window on every path where
+      -- the child has genuinely resumed — otherwise the grace timer keeps
+      -- ticking and the working child gets marked failed at expiry (T-12).
+      on_request_started = function()
+        local child_state = batch.child_states[child_bufnr]
+        if not child_state or not child_state.in_grace then return end
+        batch:cancel_grace(child_bufnr)
+        log:info(
+          "[Task] child=%d Subagent '%s' resumed (RequestStarted — request in flight)",
+          child_bufnr,
+          task_def.subagent_type
+        )
+      end,
+
       on_closed = function()
         local child_state = batch.child_states[child_bufnr]
         if child_state and child_state.completed then return end
