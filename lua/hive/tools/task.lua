@@ -603,11 +603,14 @@ end
 ---completed with an error telling the orchestrator to re-dispatch.
 ---@param child_bufnr number
 ---@param task_index number
----@return boolean started (false when grace is disabled or not applicable)
+---@return boolean covered (true when the interrupt is covered by a grace
+---window — freshly armed or ALREADY OPEN; false only when grace is disabled or
+---not applicable. Reading "already open" as "disabled" would make a repeated
+---stop on a child that still sits in its window mark it failed instantly.)
 function TaskBatch:enter_grace(child_bufnr, task_index)
   local state = self.child_states and self.child_states[child_bufnr]
   if not state or state.completed or not self._async_delivery then return false end
-  if state.in_grace then return false end
+  if state.in_grace then return true end
 
   local cfg = require("hive.config").get().tools
   local grace_ms = cfg and cfg.interrupt_grace_ms or 0

@@ -660,6 +660,50 @@ T["tools"]["async: RequestStarted outside grace is a no-op"] = function()
   )
 end
 
+T["tools"]["async: a second stop while the grace window is open keeps the window"] = function()
+  inject_mocked_runtime()
+  install_delivery_spy()
+  child.lua([[
+    local config = require("hive.config")
+    config.setup({ tools = { async_delivery = true, interrupt_grace_ms = 250 } })
+  ]])
+  dispatch_batch("explorer", "analyzer")
+
+  fire_child("on_stopped", 501)
+  expect.equality(
+    child.lua_get("_G.spawned[501].batch.child_states[501].in_grace"),
+    true,
+    "grace must be armed after the first stop"
+  )
+
+  -- The window is still OPEN and the user stops the same child again (W2 of the
+  -- T-12 run: three stops in a row). enter_grace reports "this interrupt is
+  -- covered by a grace window" and must NOT be read as "grace disabled": the
+  -- on_stopped fallback would fail a child that is still inside its window.
+  fire_child("on_stopped", 501)
+  local state = child.lua([[
+    local s = _G.spawned[501]
+    local st = s.batch.child_states[501]
+    return {
+      in_grace = st.in_grace,
+      pending = s.batch.pending,
+      session_status = require("hive.agents.hierarchy").get_session(501).status,
+    }
+  ]])
+  expect.equality(state.in_grace, true, "the live window must survive a repeated stop")
+  expect.equality(state.pending, 2, "a repeated stop must not complete the task")
+  expect.equality(state.session_status, "running", "a repeated stop must not fail the child")
+  expect.equality(parent_msgs(), 0, "a repeated stop must not deliver anything")
+
+  -- The window still behaves normally afterwards: a resume closes it.
+  fire_child("on_resumed", 501)
+  expect.equality(
+    child.lua_get("_G.spawned[501].batch.child_states[501].in_grace"),
+    false,
+    "the resume after a repeated stop must still cancel the window"
+  )
+end
+
 T["tools"]["async: grace on API error — pre-reset on_completed(status=error) arms grace; expiry delivers error"] = function()
   inject_mocked_runtime()
   install_delivery_spy()
