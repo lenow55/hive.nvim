@@ -2,7 +2,8 @@
 --   * per-child async result delivery (each completed child delivers its own
 --     [task_result batch=X agent=N] message; the last one closes the batch)
 --   * interrupt grace window on manual stop / API error, with user resume via
---     CodeCompanionChatSubmitted on the child chat
+--     CodeCompanionChatSubmitted on the child chat, and — as the reliable
+--     fallback — via CodeCompanionRequestStarted (any real request of the child)
 --   * status-block countdown line while a child is in grace
 --
 -- Mirrors tests/test_async_task_delivery.lua (child neovim, mock runtime).
@@ -564,6 +565,143 @@ T["tools"]["async: resume (ChatSubmitted) cancels the grace and the child finish
   expect.equality(true, text:find("<subagent_result", 1, true) ~= nil)
   expect.equality(true, text:find("[ERROR]", 1, true) == nil, "a resumed + completed child is a success")
   expect.equality(true, text:find("Batch complete", 1, true) == nil, "not the last child: no batch-close line")
+end
+
+T["tools"]["async: RequestStarted during grace cancels the window (the reliable resume signal)"] = function()
+  inject_mocked_runtime()
+  install_delivery_spy()
+  child.lua([[
+    local config = require("hive.config")
+    config.setup({ tools = { async_delivery = true, interrupt_grace_ms = 250 } })
+  ]])
+  dispatch_batch("explorer", "analyzer")
+
+  fire_child("on_stopped", 501)
+  expect.equality(
+    child.lua_get("_G.spawned[501].batch.child_states[501].in_grace"),
+    true,
+    "grace must be armed after stop"
+  )
+
+  -- The child chat puts a REAL request on the wire: the user's re-submit, or
+  -- the agent loop's auto-continuation of a tool that survived the stop.
+  -- ChatSubmitted is not guaranteed on that path (submit's early returns), so
+  -- CodeCompanionRequestStarted — which carries the child bufnr and fires on
+  -- every real request — must close the window.
+  fire_child("on_request_started", 501)
+  local after = child.lua([[
+    local s = _G.spawned[501]
+    local st = s.batch.child_states[501]
+    return {
+      in_grace = st.in_grace,
+      deadline = st.grace_deadline,
+      timer_gone = st.grace_timer == nil,
+      was_stopped = st.was_stopped,
+      pending = s.batch.pending,
+    }
+  ]])
+  expect.equality(after.in_grace, false, "RequestStarted must cancel the grace window")
+  expect.equality(after.deadline, nil, "grace_deadline must be cleared on a RequestStarted resume")
+  expect.equality(after.timer_gone, true, "the grace timer must be stopped")
+  expect.equality(after.was_stopped, false, "the interrupt bookkeeping must be closed")
+  expect.equality(after.pending, 2, "a resume must not complete the batch")
+  expect.equality(parent_msgs(), 0, "a resume must not deliver anything")
+
+  -- The in-flight request finishes: the child delivers its own result, not the
+  -- grace-expiry [ERROR] and not a late delivery (the T-12 symptom).
+  fire_child("on_done", 501)
+  expect.equality(child.lua_get("_G.spawned[501].batch.pending"), 1, "the resumed child must complete")
+  expect.equality(parent_msgs(), 1, "exactly one delivery")
+  local text = parent_msg(1)
+  expect.equality(true, text:find("Result from 501", 1, true) ~= nil, "delivery must carry the child's result")
+  expect.equality(true, text:find("[ERROR]", 1, true) == nil, "a resumed child must not be an error delivery")
+end
+
+T["tools"]["async: RequestStarted outside grace is a no-op"] = function()
+  inject_mocked_runtime()
+  install_delivery_spy()
+  child.lua([[
+    local config = require("hive.config")
+    config.setup({ tools = { async_delivery = true, interrupt_grace_ms = 250 } })
+  ]])
+  dispatch_batch("explorer", "analyzer")
+
+  -- RequestStarted also arrives on the initial spawn submit and on every
+  -- agent-loop turn while the child runs normally: none of that may touch the
+  -- (closed) interrupt state or deliver anything.
+  fire_child("on_request_started", 501)
+  fire_child("on_request_started", 501)
+  local state = child.lua([[
+    local s = _G.spawned[501]
+    local st = s.batch.child_states[501]
+    return {
+      in_grace = st.in_grace,
+      deadline = st.grace_deadline,
+      pending = s.batch.pending,
+    }
+  ]])
+  expect.equality(state.in_grace, false, "RequestStarted outside grace must not open a window")
+  expect.equality(state.deadline, nil, "no grace deadline may exist outside a window")
+  expect.equality(state.pending, 2, "the batch must stay untouched")
+  expect.equality(parent_msgs(), 0, "nothing may be delivered")
+
+  -- A later stop still arms a fresh window, which RequestStarted then closes.
+  fire_child("on_stopped", 501)
+  expect.equality(
+    child.lua_get("_G.spawned[501].batch.child_states[501].in_grace"),
+    true,
+    "the window must arm after a normal stop"
+  )
+  fire_child("on_request_started", 501)
+  expect.equality(
+    child.lua_get("_G.spawned[501].batch.child_states[501].in_grace"),
+    false,
+    "RequestStarted must close the window armed by the stop"
+  )
+end
+
+T["tools"]["async: a second stop while the grace window is open keeps the window"] = function()
+  inject_mocked_runtime()
+  install_delivery_spy()
+  child.lua([[
+    local config = require("hive.config")
+    config.setup({ tools = { async_delivery = true, interrupt_grace_ms = 250 } })
+  ]])
+  dispatch_batch("explorer", "analyzer")
+
+  fire_child("on_stopped", 501)
+  expect.equality(
+    child.lua_get("_G.spawned[501].batch.child_states[501].in_grace"),
+    true,
+    "grace must be armed after the first stop"
+  )
+
+  -- The window is still OPEN and the user stops the same child again (W2 of the
+  -- T-12 run: three stops in a row). enter_grace reports "this interrupt is
+  -- covered by a grace window" and must NOT be read as "grace disabled": the
+  -- on_stopped fallback would fail a child that is still inside its window.
+  fire_child("on_stopped", 501)
+  local state = child.lua([[
+    local s = _G.spawned[501]
+    local st = s.batch.child_states[501]
+    return {
+      in_grace = st.in_grace,
+      pending = s.batch.pending,
+      session_status = require("hive.agents.hierarchy").get_session(501).status,
+    }
+  ]])
+  expect.equality(state.in_grace, true, "the live window must survive a repeated stop")
+  expect.equality(state.pending, 2, "a repeated stop must not complete the task")
+  expect.equality(state.session_status, "running", "a repeated stop must not fail the child")
+  expect.equality(parent_msgs(), 0, "a repeated stop must not deliver anything")
+
+  -- The window still behaves normally afterwards: a resume closes it.
+  fire_child("on_resumed", 501)
+  expect.equality(
+    child.lua_get("_G.spawned[501].batch.child_states[501].in_grace"),
+    false,
+    "the resume after a repeated stop must still cancel the window"
+  )
 end
 
 T["tools"]["async: grace on API error — pre-reset on_completed(status=error) arms grace; expiry delivers error"] = function()

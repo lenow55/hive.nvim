@@ -603,11 +603,14 @@ end
 ---completed with an error telling the orchestrator to re-dispatch.
 ---@param child_bufnr number
 ---@param task_index number
----@return boolean started (false when grace is disabled or not applicable)
+---@return boolean covered (true when the interrupt is covered by a grace
+---window — freshly armed or ALREADY OPEN; false only when grace is disabled or
+---not applicable. Reading "already open" as "disabled" would make a repeated
+---stop on a child that still sits in its window mark it failed instantly.)
 function TaskBatch:enter_grace(child_bufnr, task_index)
   local state = self.child_states and self.child_states[child_bufnr]
   if not state or state.completed or not self._async_delivery then return false end
-  if state.in_grace then return false end
+  if state.in_grace then return true end
 
   local cfg = require("hive.config").get().tools
   local grace_ms = cfg and cfg.interrupt_grace_ms or 0
@@ -1307,6 +1310,26 @@ function TaskBatch:setup_child_listeners(child_bufnr, child_chat, task_index)
         -- in_grace is false and cancel_grace is a no-op.
         batch:cancel_grace(child_bufnr)
         log:info("[Task] child=%d Subagent '%s' resumed (ChatSubmitted)", child_bufnr, task_def.subagent_type)
+      end,
+
+      -- The reliable "the child is working again" signal. ChatSubmitted (the
+      -- resume signal above) is intent-only: it is skipped by Chat:submit's
+      -- early returns (already-in-progress, context compaction) and does not
+      -- necessarily arrive on the agent loop's auto-continuation
+      -- (after_tools -> submit({auto_submit=true})). RequestStarted is emitted
+      -- from the HTTP layer for ANY real request of this child buffer
+      -- (codecompanion/http.lua), so it closes the window on every path where
+      -- the child has genuinely resumed — otherwise the grace timer keeps
+      -- ticking and the working child gets marked failed at expiry (T-12).
+      on_request_started = function()
+        local child_state = batch.child_states[child_bufnr]
+        if not child_state or not child_state.in_grace then return end
+        batch:cancel_grace(child_bufnr)
+        log:info(
+          "[Task] child=%d Subagent '%s' resumed (RequestStarted — request in flight)",
+          child_bufnr,
+          task_def.subagent_type
+        )
       end,
 
       on_closed = function()

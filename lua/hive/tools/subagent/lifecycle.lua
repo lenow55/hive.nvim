@@ -235,6 +235,7 @@ end
 ---@field on_done? fun(event: table)
 ---@field on_stopped? fun(event: table)
 ---@field on_resumed? fun(event: table) Fired on CodeCompanionChatSubmitted (user re-submit of the child chat; also fires once on the initial spawn submit)
+---@field on_request_started? fun(event: table) Fired on CodeCompanionRequestStarted — carries the child bufnr and is emitted for ANY real HTTP request of the child chat (manual submit, agent-loop auto-continuation). The reliable "this child is working again" signal.
 ---@field on_closed? fun(event: table)
 
 ---Setup event listeners for a child chat
@@ -264,6 +265,7 @@ function M.setup_listeners(args)
     CodeCompanionChatDone = "on_done",
     CodeCompanionChatStopped = "on_stopped",
     CodeCompanionChatSubmitted = "on_resumed",
+    CodeCompanionRequestStarted = "on_request_started",
     CodeCompanionChatClosed = "on_closed",
   }
 
@@ -273,10 +275,14 @@ function M.setup_listeners(args)
         group = aug,
         pattern = pattern,
         callback = function(event)
-          if event.data and event.data.bufnr == bufnr then
-            cb[key](event)
-            return true
-          end
+          -- NEVER return a value from this callback. Neovim deletes a Lua
+          -- autocmd whose callback returns `true`, which silently turned every
+          -- child chat listener into a ONE-SHOT subscription: the spawn submit
+          -- consumed CodeCompanionChatSubmitted / CodeCompanionRequestStarted,
+          -- so the user's real resume afterwards reached nobody and the grace
+          -- window could never be cancelled (the T-12 bug: a demonstrably
+          -- working child marked "grace expired without resume").
+          if event.data and event.data.bufnr == bufnr then cb[key](event) end
         end,
       })
     end

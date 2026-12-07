@@ -42,6 +42,12 @@ local WORKER_TOOLS = {
 
 local SUSPICIOUS_FAST_MS = 2000
 local MAX_RESUBMIT_ATTEMPTS = 3
+-- Window in which a second CodeCompanionChatDone for the same agent is treated
+-- as a duplicate of the one already handled (see SwarmAgent:on_chat_done). Chosen
+-- against the observed failure shape (the duplicate lands in the SAME second as
+-- the original) while staying far below a real turn duration, so a turn the user
+-- starts by hand in the agent's chat is never swallowed.
+local CHATDONE_DEDUP_MS = 1000
 local SWARM_IDLE_TIMEOUT_MS = 300000 -- 5 minutes for swarm agents (they do sequential tasks)
 
 -- ============================================================================
@@ -95,6 +101,9 @@ function SwarmAgent.new(args)
   self.timeout_timer = nil
   self.resubmit_count = 0
   self.stop_requested = false
+  -- hrtime() of the last handled CodeCompanionChatDone: a second ChatDone inside
+  -- CHATDONE_DEDUP_MS is a duplicate of the same turn (see on_chat_done).
+  self._last_done_at = 0
 
   return self
 end
@@ -345,6 +354,29 @@ end
 
 ---Called when chat completes a response
 function SwarmAgent:on_chat_done()
+  -- ONE handled ChatDone per turn. CodeCompanion can emit CodeCompanionChatDone
+  -- more than once for the same turn (observed in the field: two ChatDone for one
+  -- child within the same second when a request is stopped/cancelled), and the
+  -- child listeners only deliver repeats since the T-12 one-shot fix. Dropped
+  -- this, the duplicate runs the whole turn logic again and _resubmit opens a
+  -- SECOND request for the same turn: two overlapping chats for one agent,
+  -- resubmit_count billed twice, and a spurious fail() as soon as
+  -- MAX_RESUBMIT_ATTEMPTS is crossed.
+  --
+  -- The ChatDone payload carries { bufnr, id of the CHAT } only — no request id —
+  -- so the only usable discriminator is time. A duplicate arrives milliseconds
+  -- after the original, while a real next turn needs at least a full LLM request,
+  -- so a ChatDone inside CHATDONE_DEDUP_MS of the handled one is a duplicate.
+  -- Note the dedupe must NOT be released by the resubmit this handler itself
+  -- performs: in the field the duplicate lands AFTER that resubmit is already in
+  -- flight, and releasing on submit would let it through.
+  local now = vim.uv.hrtime()
+  if (now - (self._last_done_at or 0)) / 1e6 < CHATDONE_DEDUP_MS then
+    log:debug("[SwarmAgent] Agent '%s': duplicate ChatDone for the same turn, ignored", self.name)
+    return
+  end
+  self._last_done_at = now
+
   local ok, err = pcall(function()
     local chat_errored = self.chat and self.chat.status == "error"
 
