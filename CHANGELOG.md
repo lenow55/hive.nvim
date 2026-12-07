@@ -1,5 +1,18 @@
 # Changelog
 
+## [3.1.1](https://github.com/lenow55/hive.nvim/compare/v3.1.0...v3.1.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **subagent:** close the grace window on CodeCompanionRequestStarted ([494f43d](https://github.com/lenow55/hive.nvim/commit/494f43da5f5b0b830b011c9ab247866752518d71))
+* **subagent:** decide ChatDone during grace — deliver success, re-arm on error, absorb cancelling ([71bc76b](https://github.com/lenow55/hive.nvim/commit/71bc76b7cf17bdffefe94cdb5b9d182665c94ef7))
+* **subagent:** grace re-arm on real user input only + debounce ([ad09d7b](https://github.com/lenow55/hive.nvim/commit/ad09d7b827ef100e20ae306fb202b6758120ee8c))
+* **subagent:** keep child chat listeners alive (returning true deletes the autocmd) ([eacf395](https://github.com/lenow55/hive.nvim/commit/eacf395caac2bead3795fa9c9909fe3e7c2c94fa))
+* **subagent:** keep the grace window open across a repeated stop ([3f2015f](https://github.com/lenow55/hive.nvim/commit/3f2015f4741a5cd457ac1ab17a1265af0922e367))
+* **subagent:** run grace expiry in normal context, drop stale re-arm fires, guarantee batch cleanup ([36df822](https://github.com/lenow55/hive.nvim/commit/36df82216ecae0161c3502e4edaf0a45b14aaee4))
+* **swarm,team:** make child turn handlers survive duplicate events ([a89109f](https://github.com/lenow55/hive.nvim/commit/a89109f69a43ffc9e17788ff4beac5477de9a75c))
+
 ## [3.1.0](https://github.com/lenow55/hive.nvim/compare/v3.0.0...v3.1.0) (2026-12-03)
 
 
