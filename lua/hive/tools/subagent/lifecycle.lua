@@ -275,10 +275,14 @@ function M.setup_listeners(args)
         group = aug,
         pattern = pattern,
         callback = function(event)
-          if event.data and event.data.bufnr == bufnr then
-            cb[key](event)
-            return true
-          end
+          -- NEVER return a value from this callback. Neovim deletes a Lua
+          -- autocmd whose callback returns `true`, which silently turned every
+          -- child chat listener into a ONE-SHOT subscription: the spawn submit
+          -- consumed CodeCompanionChatSubmitted / CodeCompanionRequestStarted,
+          -- so the user's real resume afterwards reached nobody and the grace
+          -- window could never be cancelled (the T-12 bug: a demonstrably
+          -- working child marked "grace expired without resume").
+          if event.data and event.data.bufnr == bufnr then cb[key](event) end
         end,
       })
     end
