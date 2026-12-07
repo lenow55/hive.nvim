@@ -271,6 +271,10 @@ end
 ---@param reason string
 function TeammateRuntime:enter_idle(reason)
   if self.status == MEMBER_STATUS.STOPPED or self.status == MEMBER_STATUS.FAILED then return end
+  -- Idempotent by design: CodeCompanion can emit ChatDone twice for one request
+  -- and the child listeners are multi-shot since the T-12 fix, so a duplicate
+  -- must not run the TeammateIdle hook / reconcile_member a second time.
+  if self.status == MEMBER_STATUS.IDLE then return end
 
   self.status = MEMBER_STATUS.IDLE
   self:_stop_timeout_timer()

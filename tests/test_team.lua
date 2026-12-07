@@ -461,4 +461,42 @@ T["team"]["leader can inspect shared tasks and inbox through team tool"] = funct
   expect.equality(result.leader_unread_after, 0)
 end
 
+-- Since the T-12 fix the child listeners are multi-shot, so a
+-- CodeCompanionChatDone that CodeCompanion emits twice for one request (it does,
+-- on a stopped/cancelled request) now reaches a teammate TWICE. The idle path
+-- must therefore be idempotent: entering idle twice would run the TeammateIdle
+-- hook and reconcile_member twice (duplicate wake/manager traffic).
+T["team"]["repeated ChatDone must not run the idle path more than once"] = function()
+  local result = child.lua([[
+    local runtime_mod = require("hive.team.runtime")
+    runtime_mod.TeamRuntime.clear_all()
+
+    local manager_bufnr = vim.api.nvim_create_buf(false, true)
+    local team = runtime_mod.TeamRuntime.new({
+      name = "dupdone",
+      manager_chat = { bufnr = manager_bufnr },
+    })
+    assert(team:add_member({ name = "validator", system_prompt = "Validate" }))
+
+    local teammate = team.teammates.validator
+    teammate.status = "running"
+
+    local idle_calls = 0
+    local real_on_idle = team.on_member_idle
+    team.on_member_idle = function(self, name)
+      idle_calls = idle_calls + 1
+      return real_on_idle(self, name)
+    end
+
+    teammate:on_chat_done()
+    teammate:on_chat_done()
+    teammate:on_chat_done()
+
+    return { idle_calls = idle_calls, status = tostring(teammate.status) }
+  ]])
+
+  expect.equality(result.idle_calls, 1, ("the idle path must run once, got %s"):format(tostring(result.idle_calls)))
+  expect.equality(result.status, "idle")
+end
+
 return T

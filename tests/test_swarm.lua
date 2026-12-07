@@ -401,4 +401,174 @@ T["swarm"]["agent goes idle instead of completing when only waiting work remains
   expect.equality(result.failed == nil or result.failed == vim.NIL, true)
 end
 
+-- The T-12 root-cause fix made every child listener multi-shot (a Lua autocmd
+-- callback returning true is DELETED by Neovim after the first match, so before
+-- the fix each listener only ever saw ONE event and a swarm agent could not be
+-- driven twice). That means CodeCompanionChatDone now reaches a live agent MORE
+-- THAN ONCE per turn: CodeCompanion emits a duplicate ChatDone when a request is
+-- stopped/cancelled (observed in the field: two ChatDone for one child in the
+-- same second). Without a dedupe window, on_chat_done would run the turn logic
+-- again and _resubmit the agent a second time for the very same turn — two
+-- overlapping requests, resubmit_count inflated twice, and after
+-- MAX_RESUBMIT_ATTEMPTS (3) the agent fails while its work is still fine.
+
+--- Build an agent wired to the REAL lifecycle.setup_listeners, so the test
+--- drives actual User autocommands (mocking setup_listeners is what hid the
+--- one-shot bug for all of T-11/T-12).
+local function make_listening_agent()
+  return child.lua([=[
+    local real_lifecycle = require("hive.tools.subagent.lifecycle")
+    package.loaded["hive.tools.subagent"].lifecycle.setup_listeners = function(args)
+      return real_lifecycle.setup_listeners(args)
+    end
+
+    local session_mod = require("hive.swarm.session")
+    package.loaded["hive.swarm.session"] = {
+      SESSION_STATUS = session_mod.SESSION_STATUS,
+      get = function()
+        return {
+          status = session_mod.SESSION_STATUS.ACTIVE,
+          has_stop_signal = function()
+            return false
+          end,
+          get_agent_work_state = function()
+            return "claimable"
+          end,
+          set_agent_status = function() end,
+          release_agent_locks = function() end,
+          release_task = function() end,
+          send_message = function() end,
+          all_agents_done = function()
+            return false
+          end,
+          all_tasks_done = function()
+            return false
+          end,
+        }
+      end,
+    }
+
+    local agent_mod = require("hive.swarm.agent")
+    local agent = agent_mod.SwarmAgent.new({
+      name = "worker",
+      category = "build",
+      session_id = "swarm_turn_guard",
+      system_prompt = "Work",
+      tools = {},
+    })
+
+    local bufnr = vim.api.nvim_create_buf(true, true)
+    agent.bufnr = bufnr
+    agent.status = "working"
+    agent.started_at = vim.uv.hrtime()
+    agent.chat = {
+      status = "success",
+      submitted = 0,
+      add_message = function() end,
+      submit = function(self)
+        self.submitted = self.submitted + 1
+      end,
+    }
+    -- Never let the real completion/failure machinery run in this test.
+    agent.complete = function() end
+    agent.fail = function() end
+    agent.enter_idle = function() end
+
+    agent:setup_events()
+
+    _G.swarm_agent = agent
+    _G.swarm_bufnr = bufnr
+    _G.swarm_fired = 0
+
+    return { bufnr = bufnr }
+  ]=])
+end
+
+local function fire_chat_done(times)
+  child.lua(([[
+    for _ = 1, %d do
+      _G.swarm_fired = _G.swarm_fired + 1
+      vim.api.nvim_exec_autocmds("User", {
+        pattern = "CodeCompanionChatDone",
+        data = { bufnr = _G.swarm_bufnr },
+      })
+    end
+  ]]):format(times))
+end
+
+T["swarm"]["one CodeCompanionChatDone reaches the agent through the real autocmd"] = function()
+  make_listening_agent()
+  fire_chat_done(1)
+
+  local out = child.lua([[
+    return { submitted = _G.swarm_agent.chat.submitted, resubmits = _G.swarm_agent.resubmit_count }
+  ]])
+  expect.equality(out.submitted, 1, "a ChatDone must resubmit the agent once, got: " .. tostring(out.submitted))
+  expect.equality(out.resubmits, 1)
+end
+
+T["swarm"]["a duplicate ChatDone in the same turn must not resubmit twice"] = function()
+  make_listening_agent()
+  -- CodeCompanion emits ChatDone twice when a request is stopped/cancelled.
+  fire_chat_done(2)
+
+  local out = child.lua([[
+    return { submitted = _G.swarm_agent.chat.submitted, resubmits = _G.swarm_agent.resubmit_count }
+  ]])
+  expect.equality(
+    out.submitted,
+    1,
+    ("only ONE submit per turn: a duplicate ChatDone must not start a second request (got %d)"):format(out.submitted)
+  )
+  expect.equality(out.resubmits, 1, "resubmit_count must not double-count one turn")
+end
+
+T["swarm"]["the resubmit of the handled turn must NOT release the dedupe window"] = function()
+  make_listening_agent()
+  fire_chat_done(1)
+  fire_chat_done(2)
+
+  -- Field shape of the bug: the original ChatDone is handled (and resubmits the
+  -- agent), and the DUPLICATE arrives after that resubmit is already in flight. A
+  -- release-on-submit hook would let it straight through, so the window must hold.
+  child.lua([=[
+    _G.swarm_agent:_resubmit("wake: new work available")
+  ]=])
+  local after_wake = child.lua([[
+    return { submitted = _G.swarm_agent.chat.submitted }
+  ]])
+  expect.equality(after_wake.submitted, 2, "the wake submit must go out")
+
+  fire_chat_done(1)
+  local out = child.lua([[
+    return { submitted = _G.swarm_agent.chat.submitted }
+  ]])
+  expect.equality(
+    out.submitted,
+    2,
+    ("a ChatDone inside the window stays a duplicate even after a resubmit, got %d submits"):format(out.submitted)
+  )
+end
+
+T["swarm"]["a ChatDone after the dedupe window (a turn nobody submitted for) is handled"] = function()
+  make_listening_agent()
+  fire_chat_done(1)
+
+  -- Age the record instead of sleeping: the user typed into this agent's chat
+  -- himself, so no start/_resubmit path ran, yet this new turn must be handled.
+  child.lua([=[
+    _G.swarm_agent._last_done_at = vim.uv.hrtime() - 60 * 1000 * 1000000
+  ]=])
+  fire_chat_done(1)
+
+  local out = child.lua([[
+    return { submitted = _G.swarm_agent.chat.submitted }
+  ]])
+  expect.equality(
+    out.submitted,
+    2,
+    ("an expired dedupe window must not swallow a later ChatDone, got %d submits"):format(out.submitted)
+  )
+end
+
 return T
