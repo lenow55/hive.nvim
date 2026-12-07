@@ -28,7 +28,7 @@ When you switch agents, the previous agent's tools are removed and the new agent
 
 ## Agent Manager
 
-Press `gA` or `]a` to open the agent manager sidebar. It shows all active chats grouped by agent, with subagent relationships.
+Press `gA` or `]a` to open the agent manager sidebar. It shows all active chats grouped by agent, with subagent relationships. Finished subagents stay listed until the subagent's own chat is closed.
 
 | Key | Action |
 |-----|--------|
