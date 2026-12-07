@@ -409,58 +409,66 @@ function ChatHub:_discover_chats()
     local status = state_parent and state_parent.status or "idle"
     local subagents = state_parent and state_parent.subagents or {}
 
-    -- Children from hierarchy
-    local children = {}
+    -- Child set: hierarchy sessions ∪ state cache entries. Rows are durable
+    -- on the hierarchy side (it only loses a child when the chat closes),
+    -- the state side is a short-lived cache whose entries are TTL-cleaned.
+    local child_set = {}
     if hierarchy_ok then
-      local child_bufnrs = hierarchy.get_children(bufnr)
-      for _, child_bufnr in ipairs(child_bufnrs) do
-        local session = hierarchy.get_session(child_bufnr)
-        if session then
-          local child_state_parent = view.parents[child_bufnr]
-          local child_agent = self:_get_agent_name(child_bufnr)
-          local child_label = child_agent or session.agent_name
-          if child_label then child_label = child_label:sub(1, 1):upper() .. child_label:sub(2) end
-          child_label = child_label or fmt("Child #%d", child_bufnr)
-
-          table.insert(children, {
-            bufnr = child_bufnr,
-            label = child_label,
-            description = session.description or "",
-            status = session.status or "pending",
-            tool_count = session.tool_count or 0,
-            duration_ms = session.duration_ms,
-            started_at = session.started_at,
-            hidden = session.hidden,
-            current_tool = session.current_tool,
-            is_focused = focused_bufnr == child_bufnr,
-          })
-        end
+      for _, child_bufnr in ipairs(hierarchy.get_children(bufnr)) do
+        child_set[child_bufnr] = true
       end
     end
+    for child_bufnr in pairs(subagents) do
+      child_set[child_bufnr] = true
+    end
 
-    -- Also merge subagent info from state view for children not in hierarchy
-    for child_bufnr, info in pairs(subagents) do
-      local already_listed = false
-      for _, child in ipairs(children) do
-        if child.bufnr == child_bufnr then
-          already_listed = true
-          break
+    local children = {}
+    for child_bufnr in pairs(child_set) do
+      -- Drop spawn-failure placeholders and buffers that are gone.
+      if not (child_bufnr < 0) and api.nvim_buf_is_valid(child_bufnr) then
+        local session = hierarchy_ok and hierarchy.get_session(child_bufnr) or nil
+        local info = subagents[child_bufnr]
+
+        local child_agent = nil
+        local child_label = nil
+        local child_description = ""
+        if session then
+          child_agent = self:_get_agent_name(child_bufnr)
+          child_label = child_agent or session.agent_name
+          child_description = session.description or ""
+        elseif info then
+          child_label = info.agent_name or "Unknown"
+          child_description = info.description or ""
         end
-      end
-      if not already_listed then
-        local child_label = info.agent_name or "Unknown"
-        child_label = child_label:sub(1, 1):upper() .. child_label:sub(2)
-        table.insert(children, {
+        if child_label then child_label = child_label:sub(1, 1):upper() .. child_label:sub(2) end
+        child_label = child_label or fmt("Child #%d", child_bufnr)
+
+        local session_status = session and session.status or nil
+        local state_status = info and info.status or nil
+        local child_status = self:_resolve_child_status(session_status, state_status)
+
+        local tool_count = 0
+        if session and session.tool_count and session.tool_count > tool_count then tool_count = session.tool_count end
+        if info and info.tool_count and info.tool_count > tool_count then tool_count = info.tool_count end
+
+        local duration_ms = session and session.duration_ms or (info and info.duration_ms or nil)
+
+        local entry = {
           bufnr = child_bufnr,
           label = child_label,
-          description = info.description or "",
-          status = info.status or "running",
-          tool_count = info.tool_count or 0,
-          duration_ms = info.duration_ms,
-          started_at = info.start_time,
-          hidden = true,
+          description = child_description,
+          status = child_status,
+          tool_count = tool_count,
+          duration_ms = duration_ms,
+          -- Clock units are explicit: hierarchy hrtime (ns) vs state uv.now (ms).
+          started_ns = session and session.started_at or nil,
+          started_ms = info and info.start_time or nil,
+          -- (hidden) reflects the live hierarchy visibility, for both sources.
+          hidden = hierarchy_ok and hierarchy.is_hidden(child_bufnr) or false,
+          current_tool = session and session.current_tool or nil,
           is_focused = focused_bufnr == child_bufnr,
-        })
+        }
+        table.insert(children, entry)
       end
     end
 
@@ -507,6 +515,26 @@ function ChatHub:_discover_chats()
   return parents, view.inline
 end
 
+---Pick the child status to display when two sources disagree.
+---Precedence: a terminal status beats a non-terminal one, from either
+---source; when both are terminal the hierarchy session wins (it is the
+---durable anchor — the state cache is a short-lived display mirror).
+---@param session_status string|nil hierarchy session status (nil = no session)
+---@param state_status string|nil state cache status (nil = no cached entry)
+---@return string status
+function ChatHub:_resolve_child_status(session_status, state_status)
+  local session_terminal = session_status ~= nil and TERMINAL_STATUSES[session_status] == true
+  local state_terminal = state_status ~= nil and TERMINAL_STATUSES[state_status] == true
+
+  if session_terminal or state_terminal then
+    if session_status ~= nil and session_terminal then return session_status end
+    return state_status
+  end
+  if session_status ~= nil then return session_status end
+  if state_status ~= nil then return state_status end
+  return "running"
+end
+
 -- ============================================================================
 -- Time Formatting
 -- ============================================================================
@@ -545,10 +573,17 @@ end
 ---@return string
 function ChatHub:_format_child_elapsed(child)
   if child.duration_ms then return self:_format_duration(child.duration_ms) end
-  if not child.started_at then return "" end
-  -- started_at is hrtime nanoseconds for hierarchy sessions
-  local elapsed_ms = math.floor((vim.uv.hrtime() - child.started_at) / 1000000)
-  return self:_format_duration(elapsed_ms)
+  if child.started_ns then
+    -- Hierarchy session clock: hrtime nanoseconds.
+    local elapsed_ms = math.floor((vim.uv.hrtime() - child.started_ns) / 1000000)
+    return self:_format_duration(elapsed_ms)
+  end
+  if child.started_ms then
+    -- State cache clock: uv.now milliseconds.
+    local elapsed_ms = math.floor(vim.uv.now() - child.started_ms)
+    return self:_format_duration(elapsed_ms)
+  end
+  return ""
 end
 
 -- ============================================================================
@@ -898,6 +933,11 @@ end
 -- ============================================================================
 
 ---Check if any interaction needs animation
+---
+---Besides the parent states, scans every discovered parent's children in
+---both the hierarchy (durable) and the state cache (short-lived): rows keep
+---animating while any child is non-terminal, even when every parent is idle.
+---Read-only by design (no buffer writes) — it runs on every tick.
 ---@return boolean
 function ChatHub:_needs_animation()
   local state = require("hive.state")
@@ -907,8 +947,21 @@ function ChatHub:_needs_animation()
   local view = manager:get_view()
   if view.inline and view.inline.active and view.inline.status == "sending" then return true end
 
+  local hierarchy_ok, hierarchy = pcall(require, "hive.agents.hierarchy")
+
   for _, parent in pairs(view.parents) do
     if ANIMATING_STATUSES[parent.status] then return true end
+
+    if hierarchy_ok then
+      for _, child_bufnr in ipairs(hierarchy.get_children(parent.bufnr)) do
+        local child = hierarchy.get_session(child_bufnr)
+        if child and ANIMATING_STATUSES[child.status] then return true end
+      end
+    end
+
+    for _, info in pairs(parent.subagents or {}) do
+      if ANIMATING_STATUSES[info.status] then return true end
+    end
   end
 
   return false
@@ -982,7 +1035,64 @@ function ChatHub:_subscribe_events()
       "CodeCompanionChatAdapter",
       "CodeCompanionChatModel",
     },
+    -- NEVER return a value from a Lua autocmd callback: Neovim 0.12 deletes
+    -- the autocmd when the callback returns true (one-shot subscription bug).
     callback = function()
+      if not self:_is_valid() then return end
+      vim.schedule(function()
+        self:_render()
+        self:_ensure_timer()
+      end)
+    end,
+  })
+
+  -- Child-driven re-render: subagent lifecycle events (fired by the task tool)
+  -- and the orchestrator's own chat/request/tool events. The state cache is a
+  -- short-lived display mirror — the hub must not wait for it to learn about
+  -- children, so every child-side event triggers a render directly.
+  -- NEVER return a value from a Lua autocmd callback (see above); buffer work
+  -- is deferred through vim.schedule because these fire in a fast event
+  -- context where nvim_* buffer calls throw E5560.
+  api.nvim_create_autocmd("User", {
+    group = self.aug,
+    pattern = {
+      "HiveSubagentStarted",
+      "HiveSubagentProgress",
+      "HiveSubagentCompleted",
+      "CodeCompanionChatDone",
+      "CodeCompanionChatStopped",
+      "CodeCompanionChatSubmitted",
+      "CodeCompanionRequestStarted",
+      "CodeCompanionToolStarted",
+      "CodeCompanionToolFinished",
+    },
+    callback = function()
+      if not self:_is_valid() then return end
+      vim.schedule(function()
+        self:_render()
+        self:_ensure_timer()
+      end)
+    end,
+  })
+
+  -- A child row exists only while its buffer is valid. Drop the row when the
+  -- child buffer is wiped/unloaded (the hierarchy session is removed by the
+  -- CodeCompanionChatClosed handler). Guarded to buffers the hub actually
+  -- knows so unrelated buffer activity costs nothing.
+  local function hub_knows_buf(bufnr)
+    local ok, hierarchy = pcall(require, "hive.agents.hierarchy")
+    if ok and hierarchy.get_session(bufnr) then return true end
+    for _, entry in ipairs(self.entries) do
+      if entry.bufnr == bufnr then return true end
+    end
+    return false
+  end
+
+  api.nvim_create_autocmd({ "BufWipeout", "BufUnload" }, {
+    group = self.aug,
+    callback = function(event)
+      local bufnr = event.buf
+      if not bufnr or not hub_knows_buf(bufnr) then return end
       if not self:_is_valid() then return end
       vim.schedule(function()
         self:_render()
@@ -1075,6 +1185,16 @@ function M.refresh()
   if not _instance or not _instance:_is_valid() then return end
   _instance:_render()
   _instance:_ensure_timer()
+end
+
+-- Test hooks (mirrors status_board._boards): let tests construct instances
+-- without opening a window and inspect the live singleton after open().
+M._ChatHub = ChatHub
+
+---Test hook: the live singleton (nil until open()/toggle() created it).
+---@return Hive.ChatHub|nil
+function M._get_instance()
+  return _instance
 end
 
 return M

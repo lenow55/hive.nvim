@@ -97,12 +97,40 @@ function M.get_session(bufnr)
 end
 
 ---Get all children of a parent session
+---
+---Merges the parent's own `children` list (whose order stays authoritative
+---for the entries it already contains) with a scan of every live session
+---whose `parent_bufnr` matches. The scan covers children spawned while the
+---parent buffer had no session yet, when the reverse link into
+---`session.children` was never recorded. Duplicates are removed and the
+---scanned children are appended in ascending bufnr order. The returned
+---table is a fresh copy that callers cannot mutate.
 ---@param parent_bufnr number
 ---@return number[]
 function M.get_children(parent_bufnr)
   local session = M._sessions[parent_bufnr]
-  if not session then return {} end
-  return vim.deepcopy(session.children)
+  local result = {}
+  local listed = {}
+
+  if session then
+    for _, child_bufnr in ipairs(session.children) do
+      if M._sessions[child_bufnr] and not listed[child_bufnr] then
+        listed[child_bufnr] = true
+        table.insert(result, child_bufnr)
+      end
+    end
+  end
+
+  local extra = {}
+  for bufnr, s in pairs(M._sessions) do
+    if s.parent_bufnr == parent_bufnr and not listed[bufnr] then table.insert(extra, bufnr) end
+  end
+  table.sort(extra)
+  for _, child_bufnr in ipairs(extra) do
+    table.insert(result, child_bufnr)
+  end
+
+  return result
 end
 
 ---Get parent buffer number
