@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.1.2](https://github.com/lenow55/hive.nvim/compare/v3.1.1...v3.1.2) (2026-12-07)
+
+
+### Bug Fixes
+
+* **hub:** align active-children count and close the panel test gaps ([94b3ba9](https://github.com/lenow55/hive.nvim/commit/94b3ba91465abb2e41c909ed58f62fdc0d1b22ae))
+* **hub:** keep subagent rows durable, live and unit-correct ([95da5f9](https://github.com/lenow55/hive.nvim/commit/95da5f98bcbb922cc309ff66f490164e1e58f092))
+
 ## [3.1.1](https://github.com/lenow55/hive.nvim/compare/v3.1.0...v3.1.1) (2026-12-07)
 
 
