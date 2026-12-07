@@ -268,6 +268,30 @@ T["hub"]["rows persist after completion and drop when the child chat closes"] = 
   local h2 = child_status(lines, "Analyzer")
   expect.equality(true, h2 ~= nil, "sibling child row must be unaffected, got: " .. join(lines))
 
+  -- (hidden) marker (brief rule 8): sessions were created hidden = true, so
+  -- the marker must render while hidden and disappear after hierarchy.show().
+  local _, s2h = child_status(lines, "Analyzer")
+  expect.equality(
+    true,
+    s2h ~= nil and s2h:find("(hidden)", 1, true) ~= nil,
+    "hidden child must render the (hidden) marker while hidden, got: " .. tostring(s2h)
+  )
+  child.lua(string.format("require('hive.agents.hierarchy').show(%d)", c1))
+  hub_refresh()
+  lines = hub_lines()
+  local _, s1v = child_status(lines, "Explorer")
+  local _, s2v = child_status(lines, "Analyzer")
+  expect.equality(
+    true,
+    s1v ~= nil and s1v:find("(hidden)", 1, true) == nil,
+    "(hidden) marker must disappear after hierarchy.show(), got: " .. tostring(s1v)
+  )
+  expect.equality(
+    true,
+    s2v ~= nil and s2v:find("(hidden)", 1, true) ~= nil,
+    "still-hidden sibling must keep its (hidden) marker, got: " .. tostring(s2v)
+  )
+
   -- User closes child 1's chat: the row disappears.
   child.lua(
     string.format("require('hive.agents.hierarchy').remove(%d); vim.api.nvim_buf_delete(%d, { force = true })", c1, c1)
@@ -459,6 +483,18 @@ T["hub"]["no hub entry points at an invalid or negative child buffer"] = functio
       return out
     end)()
   ]]) or {}
+  -- Positive control: the case must not pass vacuously. The parent buffer is
+  -- in _G.codecompanion_buffers, so its header row must be present in
+  -- entries — if discovery is broken the negative loop below would be empty.
+  local parent_present = false
+  for _, bufnr in ipairs(entries) do
+    if bufnr == parent then parent_present = true end
+  end
+  expect.equality(
+    true,
+    #entries >= 1 and parent_present,
+    "parent chat must be present in hub.entries so the negative checks below run, got: " .. vim.inspect(entries)
+  )
   for _, bufnr in ipairs(entries) do
     expect.equality(
       false,
@@ -474,6 +510,98 @@ T["hub"]["no hub entry points at an invalid or negative child buffer"] = functio
     join(lines):find("Phantom", 1, true) == nil,
     "spawn-failure placeholder must never render, got: " .. join(lines)
   )
+end
+
+T["hub"]["subagent completed event re-renders the hub without a manual refresh"] = function()
+  -- Rule 6: the hub must re-render from the subagent lifecycle events
+  -- themselves. hive.state and the spinner are not involved here (the state
+  -- instance is nil, spinner.lua is never loaded in the child), and the tick
+  -- timer is explicitly stopped below, so the hub's own autocmd — deferred
+  -- through vim.schedule — is the only re-render source left.
+  local parent = mkbuf("codecompanion")
+  local c1 = mkbuf("codecompanion")
+  child.lua(string.format("_G.codecompanion_buffers = { %d }", parent))
+  mk_session({ bufnr = c1, parent_bufnr = parent, agent_name = "Explorer", description = "Find auth files" })
+  child.lua(string.format("require('hive.agents.hierarchy').start_timer(%d)", c1))
+
+  expect.equality(true, open_hub(), "hub buffer must exist")
+  -- The first hub render pcalls require("codecompanion"), whose module-load
+  -- reinitialises _G.codecompanion_buffers = {}; restore the chat list the
+  -- way a live session holds it, then re-render.
+  child.lua(string.format("_G.codecompanion_buffers = { %d }", parent))
+  hub_refresh()
+
+  local before = join(hub_lines())
+  local _, s_before = child_status(hub_lines(), "Explorer")
+  expect.equality(
+    true,
+    s_before ~= nil and s_before:find("Running", 1, true) ~= nil,
+    "child must render Running before the event, got: " .. tostring(s_before)
+  )
+
+  -- Static panel: stop the tick timer so no tick can re-render before the event.
+  local stopped = child.lua_get([[
+    (function()
+      local inst = require("hive.agent_manager")._get_instance()
+      inst:_stop_timer()
+      return inst.timer == nil
+    end)()
+  ]])
+  expect.equality(true, stopped, "tick timer must be stopped (panel static) before the event fires")
+
+  -- The session becomes terminal the way lifecycle.lua marks it, but with no
+  -- timer and no render the row must still show the stale Running status.
+  child.lua(string.format("require('hive.agents.hierarchy').set_status(%d, 'completed', 'ok')", c1))
+  local _, s_stale = child_status(hub_lines(), "Explorer")
+  expect.equality(
+    true,
+    s_stale ~= nil and s_stale:find("Running", 1, true) ~= nil,
+    "with the timer stopped the row must stay stale until an event re-renders, got: " .. tostring(s_stale)
+  )
+
+  -- Fire the real HiveSubagentCompleted user event the task tool fires.
+  child.lua(
+    string.format(
+      'require("hive.tools.subagent.utils").fire("SubagentCompleted", { parent_bufnr = %d, child_bufnr = %d, status = "success", tool_count = 0, duration_ms = 10 })',
+      parent,
+      c1
+    )
+  )
+
+  -- Wait for the hub's vim.schedule-deferred re-render — no refresh() call.
+  -- The wait runs inside the child (one roundtrip): vim.wait() processes the
+  -- child's event loop, so the scheduled re-render lands while we wait.
+  -- If the event path is broken this returns the stale line after 5 s and
+  -- the assertion below fails fast.
+  local s_after = child.lua_get([[
+    (function()
+      local deadline = vim.uv.now() + 5000
+      local s = nil
+      while true do
+        local hub = _G.hub_bufnr
+        if hub and vim.api.nvim_buf_is_valid(hub) then
+          local lines = vim.api.nvim_buf_get_lines(hub, 0, -1, false)
+          for i, l in ipairs(lines) do
+            if l:find("Explorer", 1, true) then
+              s = lines[i + 1]
+              if s and s:find("Done", 1, true) then return s end
+              break
+            end
+          end
+        end
+        if vim.uv.now() > deadline then return s end
+        vim.wait(50)
+      end
+    end)()
+  ]])
+
+  local after = join(hub_lines())
+  expect.equality(
+    true,
+    s_after ~= nil and s_after:find("Done", 1, true) ~= nil,
+    "child row must show Done after HiveSubagentCompleted without calling refresh(), got: " .. tostring(s_after)
+  )
+  expect.equality(true, before ~= after, "rendered hub rows must change purely from the event")
 end
 
 return T

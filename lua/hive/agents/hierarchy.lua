@@ -453,14 +453,16 @@ function M.get_tree(root_bufnr)
 end
 
 ---Get count of active (running) children
+---
+---Iterates `M.get_children` (not just `session.children`) so the count
+---matches the widened child set — including children spawned while the
+---parent buffer had no session. A bufnr with no session at all still
+---counts as 0.
 ---@param parent_bufnr number
 ---@return number
 function M.count_active_children(parent_bufnr)
-  local session = M._sessions[parent_bufnr]
-  if not session then return 0 end
-
   local count = 0
-  for _, child_bufnr in ipairs(session.children) do
+  for _, child_bufnr in ipairs(M.get_children(parent_bufnr)) do
     local child = M._sessions[child_bufnr]
     if child and (child.status == "pending" or child.status == "running") then count = count + 1 end
   end

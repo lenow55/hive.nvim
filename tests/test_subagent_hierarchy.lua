@@ -152,4 +152,43 @@ T["hierarchy"]["removing a child updates parent and session state"] = function()
   expect.equality(summary.all_done, true)
 end
 
+T["hierarchy"]["count_active_children counts every live child and survives a missing parent session"] = function()
+  local summary = child.lua_get([[
+    (function()
+      local hierarchy = require("hive.agents.hierarchy")
+      hierarchy.clear()
+
+      -- No parent session: the count must still be 0 (not an error).
+      local count_no_parent = hierarchy.count_active_children(90)
+
+      -- The async case: children link to a parent buffer that has no
+      -- session, so session.children is empty for everyone.
+      hierarchy.create_session({ bufnr = 92, parent_bufnr = 91, agent_name = "explorer", agent_type = "subagent" })
+      hierarchy.create_session({ bufnr = 93, parent_bufnr = 91, agent_name = "analyzer", agent_type = "subagent" })
+      hierarchy.create_session({ bufnr = 94, parent_bufnr = 91, agent_name = "writer", agent_type = "subagent" })
+      hierarchy.start_timer(92) -- running
+      hierarchy.start_timer(93) -- running
+      local count_no_parent_session = hierarchy.count_active_children(91)
+
+      -- Only non-terminal (pending/running) children count; terminal ones do not.
+      hierarchy.set_status(93, "completed", "ok")
+      local count_after_completion = hierarchy.count_active_children(91)
+
+      return {
+        count_no_parent = count_no_parent,
+        count_no_parent_session = count_no_parent_session,
+        count_after_completion = count_after_completion,
+      }
+    end)()
+  ]])
+
+  expect.equality(0, summary.count_no_parent, "no parent session at all must count as 0")
+  expect.equality(
+    3,
+    summary.count_no_parent_session,
+    "children with only a parent_bufnr link (no parent session) must be counted: 2 running + 1 pending"
+  )
+  expect.equality(2, summary.count_after_completion, "terminal children must drop out of the active count")
+end
+
 return T

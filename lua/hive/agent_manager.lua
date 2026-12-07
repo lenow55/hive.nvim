@@ -1079,9 +1079,10 @@ function ChatHub:_subscribe_events()
   -- child buffer is wiped/unloaded (the hierarchy session is removed by the
   -- CodeCompanionChatClosed handler). Guarded to buffers the hub actually
   -- knows so unrelated buffer activity costs nothing.
+  local hierarchy_ok, hierarchy_mod = pcall(require, "hive.agents.hierarchy")
+
   local function hub_knows_buf(bufnr)
-    local ok, hierarchy = pcall(require, "hive.agents.hierarchy")
-    if ok and hierarchy.get_session(bufnr) then return true end
+    if hierarchy_ok and hierarchy_mod.get_session(bufnr) then return true end
     for _, entry in ipairs(self.entries) do
       if entry.bufnr == bufnr then return true end
     end
