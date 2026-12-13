@@ -20,7 +20,7 @@ local function _default_keymaps(p)
     list_subagents   = { modes = { n = { p .. "S", p .. "l" } }, desc = "List subagents" },
     todo_viewer      = { modes = { n = p .. "T" }, desc               = "View task list" },
     todo_split       = { modes = { n = p .. "t" }, desc               = "Toggle split task list" },
-    subagent_model   = { modes = { n = { "gm",     p .. "m" } }, desc = "Set subagent model" },
+    subagent_model   = { modes = { n = { "gm",     p .. "m" } }, desc = "Configure subagents & models" },
     inherit_approval = { modes = { n = { "gts" } }, desc             = "Toggle approval mode inheritance for subagents" },
     hive_keymap_help = { modes = { n = p .. "?" }, desc               = "Hive keymap reference" },
     -- stylua: ignore end

@@ -26,9 +26,12 @@ Hive is configured through CodeCompanion's extension system:
   modules = {
     spinner = { enabled = true },
     notify = { enabled = true },
-    adapters = { enabled = true },
     tools = { enabled = true },
     agents = { enabled = true },
+  },
+
+  debug = {
+    enabled = true,
   },
 
   agents = {
@@ -43,21 +46,42 @@ Hive is configured through CodeCompanion's extension system:
       list_subagents = { modes = { n = { "]S", "]l" } }, desc = "List subagents" },
       todo_viewer = { modes = { n = "]T" }, desc = "View task list" },
       todo_split = { modes = { n = "]t" }, desc = "Toggle split task list" },
-      subagent_model = { modes = { n = { "gm", "]m" } }, desc = "Set subagent model" },
+      subagent_model = { modes = { n = { "gm", "]m" } }, desc = "Configure subagents & models" },
+      inherit_approval = { modes = { n = { "gts" } }, desc = "Toggle approval mode inheritance for subagents" },
       hive_keymap_help = { modes = { n = "]?" }, desc = "Hive keymap reference" },
     },
     small_model = nil,
     big_model = nil,
     confirm_expensive_models = { "claude-opus*" },
+    definitions = {},
+    model_prompts = {},
+    disabled = {},
+    default_task_subagent = "explorer",
+    load_from_dir = nil,
+    load_cwd_agents = true,
   },
 
   tools = {
     task = { enabled = true },
     consult = { enabled = true },
+    team = { enabled = true },
+    enter_plan_mode = { enabled = true },
+    write_plan_file = { enabled = true },
+    read_plan_file = { enabled = true },
+    exit_plan_mode = { enabled = true },
     list_directory = { enabled = true },
     todowrite = { enabled = true },
     todoread = { enabled = true },
     swarm = { enabled = true },
+    async_delivery = false,
+    interrupt_grace_ms = 120000,
+    grace_rearm_debounce_ms = 10000,
+    child_max_duration_ms = 0,
+    approval_inherit = false,
+    status = {
+      scroll_to_show = true,
+      scroll_cursor_distance = 10,
+    },
   },
 }
 ```

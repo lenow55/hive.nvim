@@ -489,18 +489,40 @@ T["markdown"]["frontmatter distinguishes empty subagents list from omitted subag
       "Isolated.",
     }, "\n")
 
-    local h = _G.setup_with({ isolated = md_empty, explorer = _G.MD_EXPLORER })
+    local md_bare = table.concat({
+      "---",
+      "name: bare_subagents",
+      "type: subagent",
+      "description: Bare subagents key with no value",
+      "subagents:",
+      "---",
+      "",
+      "Bare.",
+    }, "\n")
+
+    -- Simulate real CodeCompanion yaml.lua behavior where a bare key with no value decodes as {}
+    local orig_decode = package.loaded["codecompanion.utils.yaml"].decode
+    package.loaded["codecompanion.utils.yaml"].decode = function(src)
+      local res = orig_decode(src)
+      if src:find("bare_subagents", 1, true) then res.subagents = {} end
+      return res
+    end
+
+    local h = _G.setup_with({ isolated = md_empty, bare = md_bare, explorer = _G.MD_EXPLORER })
     local isolated = h.agents.get("isolated")
+    local bare = h.agents.get("bare_subagents")
     local unrestricted = h.agents.get("md_explorer")
     return {
       isolated_is_table = type(isolated.subagents) == "table",
       isolated_len = isolated.subagents and #isolated.subagents or -1,
+      bare_is_nil = bare.subagents == nil,
       unrestricted_is_nil = unrestricted.subagents == nil,
     }
   ]])
 
   expect.equality(facts.isolated_is_table, true)
   expect.equality(facts.isolated_len, 0)
+  expect.equality(facts.bare_is_nil, true)
   expect.equality(facts.unrestricted_is_nil, true)
 end
 

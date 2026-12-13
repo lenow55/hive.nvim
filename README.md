@@ -97,19 +97,28 @@ Advisors are specialized subagents spawned through the consult tool. They provid
 
 ### Custom Agents via Markdown
 
-Define custom agents as markdown files with YAML frontmatter. Place them in `.codecompanion/agents/` in your project root, or in `~/.config/nvim/codecompanion/agents/` for global agents.
+Define custom agents as markdown files with YAML frontmatter. Place them in `.codecompanion/agents/` in your project root, in `~/.config/nvim/codecompanion/agents/` for global agents, or in a custom directory via `agents.load_from_dir`.
+
+Each agent can declare its own `adapter`, `model`, `reasoning_effort`, and `subagents` allowlist:
 
 ```markdown
 ---
-name: my-agent
+name: generic
 type: subagent
-description: Custom subagent for specific tasks
+description: Multi-step worker with scoped delegation
+adapter: openrouter
+model: anthropic/claude-sonnet-4
+reasoning_effort: low
+subagents:
+  - explorer
+  - analyzer
 tools:
   - read_file
   - grep_search
   - file_search
+  - task
 permissions:
-  can_spawn_subagents: false
+  can_spawn_subagents: true
   can_edit_files: false
   can_run_commands: false
 opts:
@@ -123,26 +132,57 @@ opts:
 Your system prompt goes here as markdown content.
 ```
 
-### Model Configuration
+- `adapter` / `model`: per-agent CodeCompanion adapter and model ID (multi-slash IDs like OpenRouter's `anthropic/claude-sonnet-4` are preserved verbatim). If `model` is set without `adapter`, the parent chat's adapter is inherited.
+- `reasoning_effort`: unified reasoning effort (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`). Mapped automatically to each CodeCompanion adapter's schema key (`reasoning.effort`, `reasoning_effort`, `thinking_level`) and ignored automatically when the model/adapter does not support reasoning.
+- `subagents`: allowlist of `task`/`consult` subagent names this agent is permitted to spawn (enforced in both the per-chat tool schema and at runtime, preventing recursive loops such as `generic → task(generic)`). Omit `subagents` (or leave `subagents:` blank) for no restriction; set `subagents: []` to disallow spawning any subagents.
 
-Subagents and advisors can use different models from the parent chat. Configure small (for subagents) and big (for advisors) models:
+### Model Configuration & Per-Chat Agent Picker
+
+Models for `task` subagents and `consult` advisors are resolved in the following priority order:
+
+1. **Per-chat override** set in the interactive agent picker (`gm` / `]m`) — inherited down the spawned subagent tree.
+2. **Per-agent definition / Markdown frontmatter** (`adapter`, `model`, `reasoning_effort`).
+3. **Legacy global fallback** (`agents.small_model` / `agents.big_model` or `vim.g.HIVE_SMALL_MODEL` / `vim.g.HIVE_BIG_MODEL`).
+4. **Parent chat** adapter and model.
+
+Configure per-agent defaults in Lua under `agents.definitions` (or in `.md` frontmatter):
 
 ```lua
 agents = {
-  small_model = "copilot/gpt-4.1",        -- for explorer, general, analyzer
-  big_model = "copilot/claude-sonnet-4",   -- for sage, reviewer, security, performance
-}
-```
-
-Override at runtime with `vim.g.EXTRA_SMALL_MODEL` and `vim.g.EXTRA_BIG_MODEL`, or interactively via the model picker keymap.
-
-Expensive models (e.g., `claude-opus*`) trigger a confirmation dialog before spawning subagents. Configure patterns:
-
-```lua
-agents = {
+  definitions = {
+    explorer = {
+      adapter = "openai",
+      model = "gpt-5-mini",
+      reasoning_effort = "low",
+    },
+    sage = {
+      adapter = "openrouter",
+      model = "anthropic/claude-opus-4",
+      reasoning_effort = "high",
+    },
+  },
+  -- Optional legacy global fallbacks:
+  small_model = nil,
+  big_model = nil,
   confirm_expensive_models = { "claude-opus*", "gpt-5*" },
 }
 ```
+
+Press `gm` or `]m` in any CodeCompanion chat buffer to open the per-chat **Subagent & Model Picker** (uses `snacks.picker` when installed, with a `vim.ui.select` fallback). All `task` and `consult` agents are enabled by default; from the picker you can:
+
+| Key | Action |
+|-----|--------|
+| `<Space>` / `<CR>` | Toggle agent availability for this chat (updates per-chat `task`/`consult` schemas & winbar `agents: N/M` badge) |
+| `<Tab>` / `<S-Tab>` | Multi-select agents for batch toggle or model override |
+| `m` / `<M-m>` | Set `adapter` + `model` + `reasoning_effort` for agent(s) (or choose `(inherit from parent chat)`) |
+| `p` / `<M-p>` | Switch **all** `task`/`consult` agents to the current chat's model in one keypress |
+| `M` / `<M-a>` | Pick one `adapter` + `model` + `reasoning_effort` and apply to **all** `task`/`consult` agents |
+| `x` / `<M-x>` | Clear per-chat model override for agent(s) |
+| `r` / `<M-r>` | Reset all restrictions and model overrides for this chat |
+| `/` | Fuzzy search agents |
+| `q` / `<Esc>` | Close picker |
+
+Legacy global overrides via `vim.g.HIVE_SMALL_MODEL`, `vim.g.HIVE_BIG_MODEL`, and `:Hive model small|big|clear` remain supported as fallbacks.
 
 ## Tools
 
@@ -195,7 +235,7 @@ All keymaps are configurable through `agents.keymap` in the config. The default 
 | `]S` / `]l` | List subagents |
 | `]T` | View task list (floating) |
 | `]t` | Toggle task list (split) |
-| `gm` / `]m` | Set subagent model |
+| `gm` / `]m` | Configure subagents & models (per-chat picker) |
 | `gts` | Toggle live approval mode inheritance for `task`/`consult` subagents |
 | `]?` | Keymap help |
 
@@ -234,7 +274,7 @@ Full default configuration:
       list_subagents = { modes = { n = { "]S", "]l" } }, desc = "List subagents" },
       todo_viewer = { modes = { n = "]T" }, desc = "View task list" },
       todo_split = { modes = { n = "]t" }, desc = "Toggle split task list" },
-      subagent_model = { modes = { n = { "gm", "]m" } }, desc = "Set subagent model" },
+      subagent_model = { modes = { n = { "gm", "]m" } }, desc = "Configure subagents & models" },
       inherit_approval = { modes = { n = { "gts" } }, desc = "Toggle approval mode inheritance for subagents" },
       hive_keymap_help = { modes = { n = "]?" }, desc = "Hive keymap reference" },
     },
@@ -243,18 +283,23 @@ Full default configuration:
     confirm_expensive_models = { "claude-opus*" },
     definitions = {},
     model_prompts = {},
+    disabled = {},
+    default_task_subagent = "explorer",
     load_from_dir = nil,
     load_cwd_agents = true,
   },
 
   tools = {
     async_delivery = false,
+    interrupt_grace_ms = 120000,
+    grace_rearm_debounce_ms = 10000,
+    child_max_duration_ms = 0,
     approval_inherit = false,
   },
 }
 ```
 
-See `lua/codecompanion-extra/config.lua` for the complete configuration reference with all options.
+See `lua/hive/config.lua` for the complete configuration reference with all options.
 
 To override a single keymap, set only the entry you want to change:
 

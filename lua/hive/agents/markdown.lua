@@ -96,19 +96,20 @@ end
 ---@param content string
 ---@return table|nil frontmatter
 ---@return string body
+---@return string|nil frontmatter_yaml
 local function parse_frontmatter(content)
   content = normalize_content(content)
 
   local frontmatter_yaml, body = content:match("^%-%-%-\n(.-)\n%-%-%-\n(.*)$")
-  if not frontmatter_yaml then return nil, content end
+  if not frontmatter_yaml then return nil, content, nil end
 
   local ok, yaml = pcall(require, "codecompanion.utils.yaml")
-  if not ok then return nil, body end
+  if not ok then return nil, body, nil end
 
   local parse_ok, frontmatter = pcall(yaml.decode, frontmatter_yaml)
-  if not parse_ok or type(frontmatter) ~= "table" then return nil, body end
+  if not parse_ok or type(frontmatter) ~= "table" then return nil, body, nil end
 
-  return frontmatter, body
+  return frontmatter, body, frontmatter_yaml
 end
 
 ---Extract system prompt from markdown body
@@ -127,12 +128,40 @@ local function extract_system_prompt(body)
   return prompt ~= "" and prompt or nil
 end
 
+---Trim a string field, converting empty/whitespace-only or non-string values to nil.
+---@param value any
+---@return string|nil
+local function trim_nonempty(value)
+  if type(value) ~= "string" then return nil end
+  local trimmed = vim.trim(value)
+  return trimmed ~= "" and trimmed or nil
+end
+
+---Check whether raw frontmatter YAML explicitly wrote `subagents: []`.
+---@param frontmatter_yaml string|nil
+---@return boolean
+local function has_explicit_empty_subagents(frontmatter_yaml)
+  if type(frontmatter_yaml) ~= "string" then return false end
+  for line in vim.gsplit(frontmatter_yaml, "\n", { plain = true }) do
+    if line:match("^%s*subagents:%s*%[%s*%]%s*$") or line:match("^%s*subagents:%s*%[%s*%]%s*#") then return true end
+  end
+  return false
+end
+
 ---Normalize frontmatter `subagents` list into trimmed lowercase names.
----Returns nil when omitted (unrestricted), or a (possibly empty) string list.
+---Returns nil when omitted or left bare (`subagents:` with no value, which
+---CodeCompanion's YAML parser decodes as `{}`), `{}` only for explicit `subagents: []`,
+---or a normalized string list.
 ---@param raw any
+---@param frontmatter_yaml string|nil
 ---@return string[]|nil
-local function normalize_subagents(raw)
+local function normalize_subagents(raw, frontmatter_yaml)
   if raw == nil or type(raw) ~= "table" then return nil end
+
+  if next(raw) == nil then
+    if has_explicit_empty_subagents(frontmatter_yaml) then return {} end
+    return nil
+  end
 
   local normalized = {}
   for _, item in ipairs(raw) do
@@ -151,7 +180,7 @@ function M.parse_file(path)
   local content = read_file(path)
   if not content or content == "" then return nil end
 
-  local frontmatter, body = parse_frontmatter(content)
+  local frontmatter, body, frontmatter_yaml = parse_frontmatter(content)
   if not frontmatter then return nil end
 
   if not frontmatter.name then frontmatter.name = vim.fn.fnamemodify(path, ":t:r") end
@@ -161,10 +190,10 @@ function M.parse_file(path)
     type = frontmatter.type or "agent",
     is_advisor = frontmatter.is_advisor == true,
     description = frontmatter.description,
-    adapter = type(frontmatter.adapter) == "string" and vim.trim(frontmatter.adapter) or nil,
-    model = type(frontmatter.model) == "string" and vim.trim(frontmatter.model) or nil,
-    reasoning_effort = type(frontmatter.reasoning_effort) == "string" and vim.trim(frontmatter.reasoning_effort) or nil,
-    subagents = normalize_subagents(frontmatter.subagents),
+    adapter = trim_nonempty(frontmatter.adapter),
+    model = trim_nonempty(frontmatter.model),
+    reasoning_effort = trim_nonempty(frontmatter.reasoning_effort),
+    subagents = normalize_subagents(frontmatter.subagents, frontmatter_yaml),
     source_path = path,
     tools = frontmatter.tools,
     permissions = frontmatter.permissions,
