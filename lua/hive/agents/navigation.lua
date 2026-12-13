@@ -95,6 +95,12 @@ local function build_winbar(bufnr)
     table.insert(parts, fmt("%%#%s#⇄ %s%%*", mode_hl, mode))
   end
 
+  local ok_chat_cfg, chat_config = pcall(require, "hive.agents.chat_config")
+  if ok_chat_cfg and type(chat_config.get_restriction_counts) == "function" then
+    local enabled, total, is_restricted = chat_config.get_restriction_counts(bufnr)
+    if is_restricted then table.insert(parts, fmt("%%#DiagnosticWarn#agents: %d/%d%%*", enabled, total)) end
+  end
+
   if #parts == 0 then return nil end
 
   local ok_spinner, spinner = pcall(require, "hive.spinner")

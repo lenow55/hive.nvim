@@ -985,4 +985,58 @@ T["Approvals API"]["keymaps.yolo_mode and keymaps.clear_approvals dispatch throu
   if not ok then error(err) end
 end
 
+-- ============================================================================
+-- Adapters UI, Schema, Settings & Per-Chat ToolRegistry Schemas (v20.4.0)
+-- ============================================================================
+
+T["Adapters UI and Schema"] = new_set()
+
+T["Adapters UI and Schema"]["codecompanion.adapters.ui exposes get_adapters_list and list_http_models"] = function()
+  local ok, adapters_ui = require_ok("codecompanion.adapters.ui")
+  expect.equality(ok, true)
+  expect.equality(type(adapters_ui.get_adapters_list), "function")
+  expect.equality(type(adapters_ui.list_http_models), "function")
+end
+
+T["Adapters UI and Schema"]["codecompanion.schema.get_default honors enabled(adapter)"] = function()
+  local ok, schema = require_ok("codecompanion.schema")
+  expect.equality(ok, true)
+  expect.equality(type(schema.get_default), "function")
+
+  local mock_adapter = {
+    schema = {
+      model = { default = "gpt-5" },
+      ["reasoning.effort"] = {
+        default = "medium",
+        enabled = function()
+          return true
+        end,
+      },
+      disabled_key = {
+        default = "nope",
+        enabled = function()
+          return false
+        end,
+      },
+    },
+  }
+  local res = schema.get_default(mock_adapter, { ["reasoning.effort"] = "low", disabled_key = "forced" })
+  expect.equality(res["reasoning.effort"], "low")
+  expect.equality(res.disabled_key, nil)
+end
+
+T["Adapters UI and Schema"]["Chat exposes apply_settings and ToolRegistry uses <tool>name</tool> schema keys"] = function()
+  local Chat = require("codecompanion.interactions.chat")
+  expect.equality(type(Chat.apply_settings), "function")
+
+  local ToolRegistry = require("codecompanion.interactions.chat.tool_registry")
+  expect.equality(ToolRegistry.tool_id("task"), "<tool>task</tool>")
+  expect.equality(ToolRegistry.tool_id("consult"), "<tool>consult</tool>")
+
+  local r1 = ToolRegistry.new({ chat = { bufnr = 1 } })
+  local r2 = ToolRegistry.new({ chat = { bufnr = 2 } })
+  r1.schemas[ToolRegistry.tool_id("task")] = { marker = 1 }
+  expect.equality(r2.schemas[ToolRegistry.tool_id("task")], nil)
+end
+
 return T

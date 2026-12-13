@@ -372,6 +372,24 @@ function M._setup_debug_keymap()
       if small then table.insert(extra_lines, '-- Small Model: "' .. small .. '"') end
       if big then table.insert(extra_lines, '-- Big Model: "' .. big .. '"') end
 
+      local ok_chat_cfg, chat_config = pcall(require, "hive.agents.chat_config")
+      if ok_chat_cfg and chat_config then
+        local enabled, total, is_restricted = chat_config.get_restriction_counts(chat.bufnr)
+        if is_restricted then table.insert(extra_lines, fmt("-- Agents Allowed: %d/%d", enabled, total)) end
+        local cfg = chat_config.get(chat.bufnr)
+        if cfg and cfg.model_overrides and next(cfg.model_overrides) then
+          local overrides = {}
+          for name, spec in pairs(cfg.model_overrides) do
+            local val = spec.inherit and "inherit"
+              or (spec.adapter and spec.model and (spec.adapter .. "/" .. spec.model) or spec.adapter or spec.model or "?")
+            if spec.reasoning_effort then val = val .. "[" .. spec.reasoning_effort .. "]" end
+            table.insert(overrides, fmt("%s=%s", name, val))
+          end
+          table.sort(overrides)
+          table.insert(extra_lines, "-- Agent Overrides: " .. table.concat(overrides, ", "))
+        end
+      end
+
       vim.api.nvim_buf_set_lines(debug_instance.bufnr, insert_idx, insert_idx, false, extra_lines)
     end
   end
