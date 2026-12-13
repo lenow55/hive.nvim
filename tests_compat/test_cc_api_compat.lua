@@ -864,4 +864,125 @@ T["Builtin tool config"]["run_command exists"] = function()
   expect.equality(tools["run_command"] ~= nil, true)
 end
 
+-- ============================================================================
+-- Approvals API (relied upon by hive.tools.subagent.approval live-sync hook)
+-- ============================================================================
+
+T["Approvals API"] = new_set()
+
+T["Approvals API"]["module loads and exposes required methods"] = function()
+  local ok, approvals = require_ok("codecompanion.interactions.chat.tools.approvals")
+  expect.equality(ok, true)
+  expect.equality(type(approvals), "table")
+  expect.equality(has_method(approvals, "get_mode"), true)
+  expect.equality(has_method(approvals, "set_mode"), true)
+  expect.equality(has_method(approvals, "toggle_yolo_mode"), true)
+  expect.equality(has_method(approvals, "reset"), true)
+  expect.equality(has_method(approvals, "is_approved"), true)
+end
+
+T["Approvals API"]["get_mode / set_mode / reset per-bufnr contract"] = function()
+  local approvals = require("codecompanion.interactions.chat.tools.approvals")
+  local config = require("codecompanion.config")
+  local default_mode = config.interactions.chat.tools.opts.approval_mode
+
+  local buf1 = vim.api.nvim_create_buf(false, true)
+  local buf2 = vim.api.nvim_create_buf(false, true)
+
+  local ok, err = pcall(function()
+    expect.equality(approvals:get_mode(buf1), default_mode)
+    approvals:set_mode(buf1, { mode = "yolo" })
+    expect.equality(approvals:get_mode(buf1), "yolo")
+    expect.equality(approvals:get_mode(buf2), default_mode)
+    approvals:reset(buf1)
+    expect.equality(approvals:get_mode(buf1), default_mode)
+  end)
+
+  approvals:reset(buf1)
+  approvals:reset(buf2)
+  pcall(vim.api.nvim_buf_delete, buf1, { force = true })
+  pcall(vim.api.nvim_buf_delete, buf2, { force = true })
+  if not ok then error(err) end
+end
+
+T["Approvals API"]["toggle_yolo_mode dispatches through Approvals.set_mode"] = function()
+  local approvals = require("codecompanion.interactions.chat.tools.approvals")
+  local buf = vim.api.nvim_create_buf(false, true)
+
+  local orig_set_mode = approvals.set_mode
+  local calls = {}
+  approvals.set_mode = function(self, target_buf, opts)
+    table.insert(calls, { bufnr = target_buf, mode = opts and opts.mode })
+    return orig_set_mode(self, target_buf, opts)
+  end
+
+  local ok, err = pcall(function()
+    approvals:reset(buf)
+    approvals:toggle_yolo_mode(buf)
+    expect.equality(#calls, 1)
+    expect.equality(calls[1].bufnr, buf)
+    expect.equality(calls[1].mode, "auto")
+  end)
+
+  approvals.set_mode = orig_set_mode
+  approvals:reset(buf)
+  pcall(vim.api.nvim_buf_delete, buf, { force = true })
+  if not ok then error(err) end
+end
+
+T["Approvals API"]["keymaps.yolo_mode and keymaps.clear_approvals dispatch through approvals.set_mode and approvals.reset"] = function()
+  local approvals = require("codecompanion.interactions.chat.tools.approvals")
+  local keymaps = require("codecompanion.interactions.chat.keymaps")
+  expect.equality(type(keymaps.yolo_mode), "table")
+  expect.equality(type(keymaps.yolo_mode.callback), "function")
+  expect.equality(type(keymaps.clear_approvals), "table")
+  expect.equality(type(keymaps.clear_approvals.callback), "function")
+
+  local buf = vim.api.nvim_create_buf(false, true)
+  local orig_set_mode = approvals.set_mode
+  local orig_reset = approvals.reset
+  local orig_select = vim.ui.select
+  local orig_notify = vim.notify
+
+  local set_calls = {}
+  local reset_calls = {}
+
+  approvals.set_mode = function(self, target_buf, opts)
+    table.insert(set_calls, { bufnr = target_buf, mode = opts and opts.mode })
+    return orig_set_mode(self, target_buf, opts)
+  end
+  approvals.reset = function(self, target_buf)
+    table.insert(reset_calls, target_buf)
+    return orig_reset(self, target_buf)
+  end
+  vim.ui.select = function(items, _opts, on_choice)
+    for _, item in ipairs(items) do
+      if item.mode == "yolo" then
+        on_choice(item)
+        return
+      end
+    end
+  end
+  vim.notify = function() end
+
+  local ok, err = pcall(function()
+    keymaps.yolo_mode.callback({ bufnr = buf })
+    expect.equality(#set_calls, 1)
+    expect.equality(set_calls[1].bufnr, buf)
+    expect.equality(set_calls[1].mode, "yolo")
+
+    keymaps.clear_approvals.callback({ bufnr = buf })
+    expect.equality(#reset_calls, 1)
+    expect.equality(reset_calls[1], buf)
+  end)
+
+  approvals.set_mode = orig_set_mode
+  approvals.reset = orig_reset
+  vim.ui.select = orig_select
+  vim.notify = orig_notify
+  approvals:reset(buf)
+  pcall(vim.api.nvim_buf_delete, buf, { force = true })
+  if not ok then error(err) end
+end
+
 return T
