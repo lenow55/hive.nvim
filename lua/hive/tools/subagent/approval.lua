@@ -29,6 +29,9 @@ local fmt = string.format
 ---@type table<number, boolean> Per-chat explicit toggle overrides (bufnr -> true|false)
 M._overrides = {}
 
+---@type table<number, boolean> Buffers currently closing (CodeCompanionChatClosed fired)
+M._closing = {}
+
 ---@type table<number, number> Per-chat BufWipeout cleanup autocmd IDs
 M._wipeout_autocmds = {}
 
@@ -150,7 +153,7 @@ end
 ---@param bufnr number|nil
 ---@return boolean
 function M.is_enabled(bufnr)
-  if not bufnr then return false end
+  if not bufnr or M._closing[bufnr] then return false end
   if M._overrides[bufnr] ~= nil then return M._overrides[bufnr] end
 
   local hierarchy = require("hive.agents.hierarchy")
@@ -172,10 +175,13 @@ function M.setup()
     local orig_set_mode = approvals.set_mode
     _wrapped_set_mode = function(self, bufnr, opts)
       local res = orig_set_mode(self, bufnr, opts)
-      if not _syncing and bufnr and M.is_enabled(bufnr) then
+      if not _syncing and bufnr and vim.api.nvim_buf_is_valid(bufnr) and M.is_enabled(bufnr) then
+        local prev_syncing = _syncing
         _syncing = true
-        pcall(_sync_after_parent_change, bufnr, self:get_mode(bufnr))
-        _syncing = false
+        pcall(function()
+          _sync_after_parent_change(bufnr, approvals:get_mode(bufnr))
+        end)
+        _syncing = prev_syncing
       end
       return res
     end
@@ -187,9 +193,12 @@ function M.setup()
     _wrapped_reset = function(self, bufnr)
       local res = orig_reset(self, bufnr)
       if not _syncing and bufnr and vim.api.nvim_buf_is_valid(bufnr) and M.is_enabled(bufnr) then
+        local prev_syncing = _syncing
         _syncing = true
-        pcall(_sync_after_parent_change, bufnr, self:get_mode(bufnr))
-        _syncing = false
+        pcall(function()
+          _sync_after_parent_change(bufnr, approvals:get_mode(bufnr))
+        end)
+        _syncing = prev_syncing
       end
       return res
     end
@@ -241,6 +250,7 @@ end
 ---@return string|nil mode Effective approval mode of bufnr
 function M.enable(bufnr)
   M.setup()
+  M._closing[bufnr] = nil
   M._overrides[bufnr] = true
   _ensure_wipeout_cleanup(bufnr)
   local count = M.push_to_children(bufnr)
@@ -270,10 +280,22 @@ function M.toggle(bufnr)
   return true, mode, count
 end
 
+---Mark a chat buffer as closing (called from CodeCompanionChatClosed before
+---CC invokes approvals:reset and nvim_buf_delete) and clear its toggle override.
+---@param bufnr number
+function M.on_chat_closed(bufnr)
+  M.clear(bufnr)
+  if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
+    M._closing[bufnr] = true
+    _ensure_wipeout_cleanup(bufnr)
+  end
+end
+
 ---Clear per-chat approval inheritance override and cleanup autocmd for bufnr.
 ---@param bufnr number
 function M.clear(bufnr)
   M._overrides[bufnr] = nil
+  M._closing[bufnr] = nil
   local id = M._wipeout_autocmds[bufnr]
   if id then
     M._wipeout_autocmds[bufnr] = nil

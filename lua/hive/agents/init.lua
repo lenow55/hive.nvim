@@ -183,7 +183,7 @@ function M._setup_chat_events()
         if ok_plan and plan then plan.clear(bufnr) end
 
         local ok_approval, approval = pcall(require, "hive.tools.subagent.approval")
-        if ok_approval and approval then approval.clear(bufnr) end
+        if ok_approval and approval then approval.on_chat_closed(bufnr) end
 
         M._chat_agents[bufnr] = nil
         hierarchy.remove(bufnr)

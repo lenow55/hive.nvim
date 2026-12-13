@@ -788,4 +788,94 @@ T["approval_inherit"]["winbar renders badge on plain chat without Hive agent and
   expect.equality(res.wb_off, "")
 end
 
+-- Case 18: sessionless parent close + approvals:reset with approval_inherit=true --
+T["approval_inherit"]["CodeCompanionChatClosed on sessionless parent with approval_inherit=true does not sync on reset"] = function()
+  local res = child.lua([[
+    require("hive.config").setup({ tools = { approval_inherit = true } })
+    local agents = require("hive.agents")
+    local hierarchy = require("hive.agents.hierarchy")
+    local approvals = require("codecompanion.interactions.chat.tools.approvals")
+    local approval = require("hive.tools.subagent.approval")
+
+    approval.setup()
+    agents._setup_chat_events()
+
+    -- Plain CC parent chat WITHOUT a hierarchy session, with a task child pointing to it
+    local parent = vim.api.nvim_create_buf(false, true)
+    local child_buf = vim.api.nvim_create_buf(false, true)
+    hierarchy.create_session({
+      bufnr = child_buf,
+      parent_bufnr = parent,
+      agent_name = "explorer",
+      agent_type = "subagent",
+    })
+
+    approvals:set_mode(parent, { mode = "yolo" })
+    local child_before = approvals:get_mode(child_buf)
+
+    local notify_log = {}
+    local orig_notify = vim.notify
+    vim.notify = function(msg, _level) table.insert(notify_log, msg) end
+
+    -- Simulate CC Chat:close() order: CodeCompanionChatClosed -> approvals:reset -> nvim_buf_delete
+    vim.api.nvim_exec_autocmds("User", {
+      pattern = "CodeCompanionChatClosed",
+      data = { bufnr = parent },
+    })
+    approvals:reset(parent)
+    local child_after_reset = approvals:get_mode(child_buf)
+
+    vim.api.nvim_buf_delete(parent, { force = true })
+    vim.notify = orig_notify
+
+    return {
+      child_before = child_before,
+      child_after_reset = child_after_reset,
+      notify_count = #notify_log,
+      closing_after_wipe = approval._closing and approval._closing[parent] or nil,
+    }
+  ]])
+
+  expect.equality(res.child_before, "yolo")
+  expect.equality(res.child_after_reset, "yolo")
+  expect.equality(res.notify_count, 0)
+  expect.equality(res.closing_after_wipe, nil)
+end
+
+-- Case 19: _syncing recovers if get_mode throws during wrapped set_mode ---
+T["approval_inherit"]["live-sync recovers cleanly if get_mode throws during set_mode"] = function()
+  local pair = make_pair()
+
+  local res = child.lua(string.format([[
+    local approvals = require("codecompanion.interactions.chat.tools.approvals")
+    local approval = require("hive.tools.subagent.approval")
+
+    approval.toggle(%d)
+
+    local orig_get_mode = approvals.get_mode
+    local should_throw = true
+    approvals.get_mode = function(self, bufnr)
+      if should_throw then
+        should_throw = false
+        error("simulated get_mode failure")
+      end
+      return orig_get_mode(self, bufnr)
+    end
+
+    local ok_first = pcall(approvals.set_mode, approvals, %d, { mode = "auto" })
+    approvals.get_mode = orig_get_mode
+
+    -- Subsequent set_mode must still live-sync (not wedged with _syncing=true)
+    approvals:set_mode(%d, { mode = "yolo" })
+
+    return {
+      ok_first = ok_first,
+      child_mode = approvals:get_mode(%d),
+    }
+  ]], pair.parent, pair.parent, pair.parent, pair.child))
+
+  expect.equality(res.ok_first, true)
+  expect.equality(res.child_mode, "yolo")
+end
+
 return T
