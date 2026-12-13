@@ -20,6 +20,10 @@ local T = new_set({
         -- Minimal YAML decoder (self-contained, no codecompanion dependency).
         local function coerce(s)
           s = tostring(s):gsub("^%s+", ""):gsub("%s+$", "")
+          if s == "[]" then return {} end
+          if (s:sub(1, 1) == '"' and s:sub(-1) == '"') or (s:sub(1, 1) == "'" and s:sub(-1) == "'") then
+            return s:sub(2, -2)
+          end
           if s == "true" then return true end
           if s == "false" then return false end
           if s == "nil" or s == "" then return nil end
@@ -430,6 +434,120 @@ T["markdown"]["inherit agents do not create a bogus tool group"] = function()
 
   expect.equality(facts.inherit_group, false)
   expect.equality(facts.static_group, true)
+end
+
+T["markdown"]["frontmatter parses adapter, model, reasoning_effort, normalized subagents, and source_path"] = function()
+  local facts = child.lua([[
+    local md_worker = table.concat({
+      "---",
+      "name: generic",
+      "type: subagent",
+      "description: Worker with explicit model and allowlist",
+      "adapter: openrouter",
+      "model: anthropic/claude-sonnet-4",
+      "reasoning_effort: high",
+      "subagents:",
+      '  - " Explorer "',
+      "  - Analyzer",
+      "tools:",
+      "  - read_file",
+      "  - task",
+      "---",
+      "",
+      "You are generic.",
+    }, "\n")
+
+    local h = _G.setup_with({ generic = md_worker })
+    local agent = h.agents.get("generic")
+    return {
+      adapter = agent.adapter,
+      model = agent.model,
+      reasoning_effort = agent.reasoning_effort,
+      subagents = agent.subagents,
+      source_path = agent.source_path,
+      expected_path = vim.fs.joinpath(h.dir, "generic.md"),
+    }
+  ]])
+
+  expect.equality(facts.adapter, "openrouter")
+  expect.equality(facts.model, "anthropic/claude-sonnet-4")
+  expect.equality(facts.reasoning_effort, "high")
+  expect.equality(facts.subagents, { "explorer", "analyzer" })
+  expect.equality(facts.source_path, facts.expected_path)
+end
+
+T["markdown"]["frontmatter distinguishes empty subagents list from omitted subagents"] = function()
+  local facts = child.lua([[
+    local md_empty = table.concat({
+      "---",
+      "name: isolated",
+      "type: subagent",
+      "description: Cannot spawn subagents",
+      "subagents: []",
+      "---",
+      "",
+      "Isolated.",
+    }, "\n")
+
+    local h = _G.setup_with({ isolated = md_empty, explorer = _G.MD_EXPLORER })
+    local isolated = h.agents.get("isolated")
+    local unrestricted = h.agents.get("md_explorer")
+    return {
+      isolated_is_table = type(isolated.subagents) == "table",
+      isolated_len = isolated.subagents and #isolated.subagents or -1,
+      unrestricted_is_nil = unrestricted.subagents == nil,
+    }
+  ]])
+
+  expect.equality(facts.isolated_is_table, true)
+  expect.equality(facts.isolated_len, 0)
+  expect.equality(facts.unrestricted_is_nil, true)
+end
+
+T["markdown"]["definitions override adapter, model, reasoning_effort, and subagents"] = function()
+  local facts = child.lua([[
+    local h = _G.setup_with({ explorer = _G.MD_EXPLORER }, {
+      definitions = {
+        md_explorer = {
+          adapter = "openai",
+          model = "gpt-5-mini",
+          reasoning_effort = "low",
+          subagents = { "analyzer" },
+        },
+      },
+    })
+    local agent = h.registry.get("md_explorer")
+    return {
+      adapter = agent.adapter,
+      model = agent.model,
+      reasoning_effort = agent.reasoning_effort,
+      subagents = agent.subagents,
+    }
+  ]])
+
+  expect.equality(facts.adapter, "openai")
+  expect.equality(facts.model, "gpt-5-mini")
+  expect.equality(facts.reasoning_effort, "low")
+  expect.equality(facts.subagents, { "analyzer" })
+end
+
+T["markdown"]["registry.subagent_roster filters by allowed_names when provided"] = function()
+  local facts = child.lua([[
+    local h = _G.setup_with({ explorer = _G.MD_EXPLORER })
+    local only_explorer = h.registry.subagent_roster({ advisor = false, swarm = false, team = false }, { "explorer" })
+    local empty_roster = h.registry.subagent_roster({ advisor = false, swarm = false, team = false }, {})
+    return {
+      has_explorer = only_explorer:find("- explorer:", 1, true) ~= nil,
+      has_analyzer = only_explorer:find("- analyzer:", 1, true) ~= nil,
+      has_md_explorer = only_explorer:find("- md_explorer:", 1, true) ~= nil,
+      empty_roster = empty_roster,
+    }
+  ]])
+
+  expect.equality(facts.has_explorer, true)
+  expect.equality(facts.has_analyzer, false)
+  expect.equality(facts.has_md_explorer, false)
+  expect.equality(facts.empty_roster, "")
 end
 
 return T

@@ -48,6 +48,11 @@ local uv = vim.uv
 ---@field type? Hive.AgentType
 ---@field is_advisor? boolean
 ---@field description? string
+---@field adapter? string
+---@field model? string
+---@field reasoning_effort? string
+---@field subagents? string[]
+---@field source_path? string
 ---@field tools? string[]
 ---@field permissions? Hive.AgentPermissions
 ---@field system_prompt? string
@@ -122,6 +127,23 @@ local function extract_system_prompt(body)
   return prompt ~= "" and prompt or nil
 end
 
+---Normalize frontmatter `subagents` list into trimmed lowercase names.
+---Returns nil when omitted (unrestricted), or a (possibly empty) string list.
+---@param raw any
+---@return string[]|nil
+local function normalize_subagents(raw)
+  if raw == nil or type(raw) ~= "table" then return nil end
+
+  local normalized = {}
+  for _, item in ipairs(raw) do
+    if type(item) == "string" then
+      local trimmed = vim.trim(item):lower()
+      if trimmed ~= "" then table.insert(normalized, trimmed) end
+    end
+  end
+  return normalized
+end
+
 ---Parse a single markdown file into an agent definition
 ---@param path string
 ---@return Hive.MarkdownAgent|nil
@@ -139,6 +161,11 @@ function M.parse_file(path)
     type = frontmatter.type or "agent",
     is_advisor = frontmatter.is_advisor == true,
     description = frontmatter.description,
+    adapter = type(frontmatter.adapter) == "string" and vim.trim(frontmatter.adapter) or nil,
+    model = type(frontmatter.model) == "string" and vim.trim(frontmatter.model) or nil,
+    reasoning_effort = type(frontmatter.reasoning_effort) == "string" and vim.trim(frontmatter.reasoning_effort) or nil,
+    subagents = normalize_subagents(frontmatter.subagents),
+    source_path = path,
     tools = frontmatter.tools,
     permissions = frontmatter.permissions,
     opts = frontmatter.opts,
@@ -192,11 +219,18 @@ function M.register_from_dir(dir)
     agents_module.register(name, {
       type = agent.type,
       name = agent.name,
+      is_advisor = agent.is_advisor,
       description = agent.description,
+      adapter = agent.adapter,
+      model = agent.model,
+      reasoning_effort = agent.reasoning_effort,
+      subagents = agent.subagents,
+      source_path = agent.source_path,
       tools = agent.tools,
       permissions = agent.permissions,
       system_prompt = agent.system_prompt,
       opts = agent.opts,
+      hooks = agent.hooks,
     })
     count = count + 1
   end

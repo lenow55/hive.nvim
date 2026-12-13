@@ -37,6 +37,11 @@ local M = {}
 ---@field model_prompts? table<string, string|fun(chat: table): string> Model-specific system prompts (key = model name substring, case-insensitive)
 ---@field opts? Hive.AgentOpts Behavior options
 ---@field is_advisor? boolean True for advisor-type subagents (used by consult tool)
+---@field adapter? string Optional CodeCompanion adapter name for this agent
+---@field model? string Optional model ID for this agent
+---@field reasoning_effort? string Optional reasoning effort level (ignored if unsupported by model/adapter)
+---@field subagents? string[] Optional allowlist of task/consult subagent names this agent may spawn (nil = unrestricted, {} = none)
+---@field source_path? string Optional markdown file path if loaded from disk
 
 ---@type table<string, Hive.Agent>
 M.agents = {
@@ -810,11 +815,22 @@ end
 ---Used by task/consult tool schemas so the LLM can see markdown-defined
 ---subagents, not just the built-in ones.
 ---@param filter? { advisor?: boolean, swarm?: boolean, team?: boolean } Optional filter (same as get_subagent_names)
+---@param allowed_names? string[] Optional allowlist restricting which subagent names appear in the roster
 ---@return string lines
-function M.subagent_roster(filter)
+function M.subagent_roster(filter, allowed_names)
+  filter = filter or {}
+  local allowed_set
+  if allowed_names ~= nil then
+    allowed_set = {}
+    for _, n in ipairs(allowed_names) do
+      allowed_set[n] = true
+    end
+  end
+
   local lines = {}
   for name, agent in pairs(M.agents) do
     if agent.type == "subagent" then
+      if allowed_set and not allowed_set[name] then goto continue end
       if filter.advisor == true and not agent.is_advisor then goto continue end
       if filter.advisor == false and agent.is_advisor then goto continue end
       if filter.swarm == true and not agent.is_swarm then goto continue end
