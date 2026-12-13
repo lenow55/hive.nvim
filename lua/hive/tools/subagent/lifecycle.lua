@@ -20,86 +20,55 @@ local M = {}
 -- Adapter Configuration
 -- ============================================================================
 
----Get adapter params based on model_type configuration
----Task subagents use "small" model, consult advisors use "big" model.
----Falls back to inheriting from the parent chat adapter if no model is configured.
----@param args { parent_chat: table, model_type?: "small"|"big" }
----@return table|nil params { adapter: string, model?: string }
+---Get adapter params for a spawned subagent.
+---Resolution order: per-chat override -> agent definition/.md -> legacy small/big -> parent chat.
+---@param args { parent_chat: table, model_type?: "small"|"big", agent_name?: string }
+---@return table|nil params { adapter: string, model?: string, reasoning_effort?: string }
 function M.get_adapter_params(args)
   local parent_chat = args.parent_chat
   local model_type = args.model_type or "small"
   local models = require("hive.tools.subagent.models")
 
-  local model = models.get_model(model_type)
-  if model then
-    log:debug("[Lifecycle] Using %s_model: adapter=%s, model=%s", model_type, model.adapter, model.model)
+  local resolved = models.resolve_agent_model(args.agent_name, parent_chat, model_type)
+  if not resolved or not resolved.adapter then return nil end
 
-    if models.is_expensive_model(model.adapter, model.model) then
-      log:warn(
-        "[Lifecycle] Expensive model configured for %s_model: %s/%s. Consider setting a cheaper model via :Hive model %s <spec>",
-        model_type,
-        model.adapter,
-        model.model,
-        model_type
+  log:debug(
+    "[Lifecycle] Resolved model (source=%s): adapter=%s, model=%s, reasoning_effort=%s",
+    resolved.source,
+    resolved.adapter,
+    resolved.model or "default",
+    resolved.reasoning_effort or "default"
+  )
+
+  if models.is_expensive_model(resolved.adapter, resolved.model) then
+    local verb = resolved.source == "parent" and "inheriting" or "using"
+    log:warn(
+      "[Lifecycle] Expensive model (%s) for %s: %s/%s.",
+      resolved.source,
+      args.agent_name or model_type,
+      resolved.adapter,
+      resolved.model or "default"
+    )
+    vim.schedule(function()
+      notify(
+        fmt(
+          "⚠️ Subagent %s expensive model: %s/%s\nAdjust per-agent models in the Hive agent picker (gm)",
+          verb,
+          resolved.adapter,
+          resolved.model or "default"
+        ),
+        vim.log.levels.WARN
       )
-      vim.schedule(function()
-        notify(
-          fmt(
-            "⚠️ Subagent using expensive model: %s/%s\nSet a cheaper model: :Hive model %s <adapter/model>",
-            model.adapter,
-            model.model,
-            model_type
-          ),
-          vim.log.levels.WARN
-        )
-      end)
-    end
-
-    return {
-      adapter = model.adapter,
-      model = model.model,
-    }
+    end)
   end
 
-  local parent_adapter = parent_chat.adapter
-  if parent_adapter then
-    local adapter_name = parent_adapter.name
-    local model_name = parent_adapter.schema and parent_adapter.schema.model and parent_adapter.schema.model.default
+  local params = {
+    adapter = resolved.adapter,
+    model = resolved.model,
+  }
+  if resolved.reasoning_effort then params.reasoning_effort = resolved.reasoning_effort end
 
-    if type(model_name) == "function" then model_name = model_name(parent_adapter) end
-
-    if adapter_name then
-      log:debug("[Lifecycle] Inheriting from parent: adapter=%s, model=%s", adapter_name, model_name or "default")
-
-      if models.is_expensive_model(adapter_name, model_name) then
-        log:warn(
-          "[Lifecycle] Expensive model detected for %s_model: %s/%s. Consider setting a cheaper model via :Hive model %s <spec>",
-          model_type,
-          adapter_name,
-          model_name or "default",
-          model_type
-        )
-        vim.schedule(function()
-          notify(
-            fmt(
-              "⚠️ Subagent inheriting expensive model: %s/%s\nSet a cheaper model: :Hive model %s <adapter/model>",
-              adapter_name,
-              model_name or "default",
-              model_type
-            ),
-            vim.log.levels.WARN
-          )
-        end)
-      end
-
-      return {
-        adapter = adapter_name,
-        model = model_name,
-      }
-    end
-  end
-
-  return nil
+  return params
 end
 
 -- ============================================================================
@@ -122,8 +91,15 @@ function M.create_child_chat(args)
   local params = M.get_adapter_params({
     parent_chat = parent,
     model_type = args.model_type,
+    agent_name = args.agent_name,
   })
-  if params then chat_opts.params = params end
+  local reasoning_effort = params and params.reasoning_effort or nil
+  if params then
+    chat_opts.params = {
+      adapter = params.adapter,
+      model = params.model,
+    }
+  end
 
   -- Register the agent's frontmatter hooks as chat callbacks (silent no-op
   -- when no agent name is given, as with swarm/team spawns).
@@ -145,6 +121,11 @@ function M.create_child_chat(args)
   )
 
   local child_chat = codecompanion.chat(chat_opts)
+
+  if child_chat and reasoning_effort then
+    local models = require("hive.tools.subagent.models")
+    models.apply_reasoning_effort(child_chat, reasoning_effort)
+  end
 
   if child_chat then
     log:debug(

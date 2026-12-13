@@ -15,6 +15,14 @@ local fmt = string.format
 
 local M = {}
 
+---Reasoning effort schema keys across CodeCompanion HTTP adapters, in priority order.
+M.REASONING_SCHEMA_KEYS = {
+  "reasoning.effort",
+  "reasoning_effort",
+  "thinking_level",
+  "thinkingLevel",
+}
+
 -- ============================================================================
 -- Pattern Matching
 -- ============================================================================
@@ -68,6 +76,265 @@ function M.get_model(type)
     or (config_module.get().agents and config_module.get().agents[type .. "_model"])
 
   return M.parse_model_string(model)
+end
+
+-- ============================================================================
+-- Per-Agent Model Resolution & Reasoning Effort
+-- ============================================================================
+
+---Extract current adapter name and model ID from a chat instance.
+---@param chat table|nil
+---@return string|nil adapter_name
+---@return string|nil model_name
+local function extract_chat_adapter_model(chat)
+  if not chat or not chat.adapter then return nil, nil end
+  local adapter = chat.adapter
+  local adapter_name = adapter.name
+
+  local model_name
+  if chat.settings and type(chat.settings.model) == "string" and chat.settings.model ~= "" then
+    model_name = chat.settings.model
+  elseif type(adapter.model) == "table" and type(adapter.model.name) == "string" and adapter.model.name ~= "" then
+    model_name = adapter.model.name
+  elseif type(adapter.model) == "string" and adapter.model ~= "" then
+    model_name = adapter.model
+  elseif adapter.schema and adapter.schema.model then
+    local default_model = adapter.schema.model.default
+    if type(default_model) == "function" then
+      local ok, val = pcall(default_model, adapter)
+      if ok and type(val) == "string" then default_model = val end
+    end
+    if type(default_model) == "string" and default_model ~= "" then model_name = default_model end
+  end
+
+  return adapter_name, model_name
+end
+
+---Find the reasoning effort schema key and schema entry on an HTTP adapter.
+---@param adapter table|nil
+---@return string|nil key
+---@return table|nil entry
+function M.find_reasoning_schema_key(adapter)
+  if not adapter or adapter.type == "acp" or type(adapter.schema) ~= "table" then return nil, nil end
+  for _, key in ipairs(M.REASONING_SCHEMA_KEYS) do
+    if type(adapter.schema[key]) == "table" then return key, adapter.schema[key] end
+  end
+  return nil, nil
+end
+
+---Check whether a schema entry is enabled for an adapter.
+---@param adapter table
+---@param entry table
+---@return boolean
+local function is_schema_entry_enabled(adapter, entry)
+  if entry.enabled == false then return false end
+  if type(entry.enabled) == "function" then
+    local ok, enabled = pcall(entry.enabled, adapter)
+    if not ok or not enabled then return false end
+  end
+  return true
+end
+
+---Resolve choices list from a schema entry (if any).
+---@param adapter table
+---@param entry table
+---@return string[]|nil
+local function resolve_entry_choices(adapter, entry)
+  local choices = entry.choices
+  if type(choices) == "function" then
+    local ok, resolved = pcall(choices, adapter)
+    choices = ok and resolved or nil
+  end
+  if type(choices) == "table" and #choices > 0 then return choices end
+  return nil
+end
+
+---Extract { adapter, model, reasoning_effort } from an existing chat.
+---@param chat table|nil
+---@return { adapter?: string, model?: string, reasoning_effort?: string }|nil
+function M.get_chat_model_spec(chat)
+  local adapter_name, model_name = extract_chat_adapter_model(chat)
+  if not adapter_name then return nil end
+
+  local spec = {
+    adapter = adapter_name,
+    model = model_name,
+  }
+
+  if chat and type(chat.settings) == "table" then
+    for _, key in ipairs(M.REASONING_SCHEMA_KEYS) do
+      local val = chat.settings[key]
+      if type(val) == "string" and val ~= "" then
+        spec.reasoning_effort = val
+        break
+      end
+    end
+  end
+
+  return spec
+end
+
+---Resolve effective model configuration for an agent spawned from parent_chat.
+---Priority:
+---  1. Per-chat override (walking up hierarchy; { inherit = true } jumps to parent)
+---  2. Agent definition / markdown fields (adapter, model, reasoning_effort)
+---  3. Legacy small_model / big_model config or vim.g
+---  4. Parent chat adapter/model
+---@param agent_name string|nil
+---@param parent_chat table|nil
+---@param model_type? "small"|"big"
+---@return { adapter?: string, model?: string, reasoning_effort?: string, source: "override"|"agent"|"legacy"|"parent" }|nil
+function M.resolve_agent_model(agent_name, parent_chat, model_type)
+  local ok_reg, registry = pcall(require, "hive.agents.registry")
+  local agent = (ok_reg and agent_name) and registry.get(agent_name) or nil
+
+  local resolved_type = model_type or (agent and agent.is_advisor and "big" or "small")
+  local parent_adapter, parent_model = extract_chat_adapter_model(parent_chat)
+
+  local function fallback_base()
+    local legacy = M.get_model(resolved_type)
+    if legacy then return legacy.adapter, legacy.model end
+    return parent_adapter, parent_model
+  end
+
+  -- 1. Per-chat override (walking up hierarchy)
+  local parent_bufnr = parent_chat and parent_chat.bufnr or nil
+  local ok_cfg, chat_config = pcall(require, "hive.agents.chat_config")
+  local override = (ok_cfg and parent_bufnr and agent_name) and chat_config.get_model_override(parent_bufnr, agent_name)
+    or nil
+
+  if override then
+    if override.inherit == true then
+      if not parent_adapter then return nil end
+      return {
+        adapter = parent_adapter,
+        model = parent_model,
+        reasoning_effort = override.reasoning_effort,
+        source = "override",
+      }
+    end
+
+    local adapter = override.adapter
+    local model = override.model
+    local effort = override.reasoning_effort
+
+    if not adapter and model then
+      adapter = parent_adapter
+    elseif not adapter and not model and effort then
+      adapter, model = fallback_base()
+    end
+
+    if adapter then
+      return {
+        adapter = adapter,
+        model = model,
+        reasoning_effort = effort,
+        source = "override",
+      }
+    end
+  end
+
+  -- 2. Agent definition / markdown fields
+  if agent and (agent.adapter or agent.model or agent.reasoning_effort) then
+    local adapter = agent.adapter
+    local model = agent.model
+    local effort = agent.reasoning_effort
+
+    if not adapter and model then
+      adapter = parent_adapter
+    elseif not adapter and not model and effort then
+      adapter, model = fallback_base()
+    end
+
+    if adapter then
+      return {
+        adapter = adapter,
+        model = model,
+        reasoning_effort = effort,
+        source = "agent",
+      }
+    end
+  end
+
+  -- 3. Legacy small_model / big_model
+  local legacy = M.get_model(resolved_type)
+  if legacy then
+    return {
+      adapter = legacy.adapter,
+      model = legacy.model,
+      source = "legacy",
+    }
+  end
+
+  -- 4. Parent chat fallback
+  if parent_adapter then
+    return {
+      adapter = parent_adapter,
+      model = parent_model,
+      source = "parent",
+    }
+  end
+
+  return nil
+end
+
+---Apply a unified reasoning_effort setting to a created child chat if its adapter/model supports it.
+---Safely no-ops when the adapter is ACP, lacks a reasoning key, has enabled(adapter) == false,
+---or rejects the value against a known choices list.
+---@param chat table|nil
+---@param reasoning_effort string|nil
+---@return boolean applied
+function M.apply_reasoning_effort(chat, reasoning_effort)
+  if not chat or not reasoning_effort or reasoning_effort == "" then return false end
+  local adapter = chat.adapter
+  if not adapter or adapter.type == "acp" then return false end
+
+  local key, entry = M.find_reasoning_schema_key(adapter)
+  if not key or not entry then return false end
+  if not is_schema_entry_enabled(adapter, entry) then return false end
+
+  local choices = resolve_entry_choices(adapter, entry)
+  if choices and not vim.tbl_contains(choices, reasoning_effort) then
+    log:debug(
+      "[Models] Ignoring unsupported reasoning_effort '%s' for adapter '%s' (supported: %s)",
+      reasoning_effort,
+      adapter.name or "unknown",
+      table.concat(choices, ", ")
+    )
+    return false
+  end
+
+  if type(chat.apply_settings) ~= "function" then return false end
+
+  local ok_schema, cc_schema = pcall(require, "codecompanion.schema")
+  local settings
+  if ok_schema and type(cc_schema.get_default) == "function" then
+    settings = cc_schema.get_default(adapter, { [key] = reasoning_effort })
+  else
+    settings = vim.tbl_extend("force", chat.settings or {}, { [key] = reasoning_effort })
+  end
+
+  chat:apply_settings(settings)
+  return true
+end
+
+---Return supported reasoning_effort choices for an adapter + model pair, or nil if unsupported.
+---@param adapter_name string
+---@param model_id? string
+---@return string[]|nil
+function M.get_reasoning_choices(adapter_name, model_id)
+  if not adapter_name or adapter_name == "" then return nil end
+
+  local ok_adapters, adapters = pcall(require, "codecompanion.adapters")
+  if not ok_adapters or type(adapters.resolve) ~= "function" then return nil end
+
+  local ok, resolved = pcall(adapters.resolve, adapter_name, model_id and { model = model_id } or nil)
+  if not ok or not resolved then return nil end
+
+  local _, entry = M.find_reasoning_schema_key(resolved)
+  if not entry or not is_schema_entry_enabled(resolved, entry) then return nil end
+
+  return resolve_entry_choices(resolved, entry)
 end
 
 -- ============================================================================
