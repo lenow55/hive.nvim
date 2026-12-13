@@ -306,15 +306,50 @@ function M.apply_reasoning_effort(chat, reasoning_effort)
 
   if type(chat.apply_settings) ~= "function" then return false end
 
+  local merged_overrides = vim.tbl_extend("force", type(chat.settings) == "table" and chat.settings or {}, {
+    [key] = reasoning_effort,
+  })
   local ok_schema, cc_schema = pcall(require, "codecompanion.schema")
   local settings
   if ok_schema and type(cc_schema.get_default) == "function" then
-    settings = cc_schema.get_default(adapter, { [key] = reasoning_effort })
+    settings = cc_schema.get_default(adapter, merged_overrides)
   else
-    settings = vim.tbl_extend("force", chat.settings or {}, { [key] = reasoning_effort })
+    settings = merged_overrides
   end
 
   chat:apply_settings(settings)
+
+  if type(chat.ui) == "table" then chat.ui.settings = chat.settings or settings end
+
+  -- When CodeCompanion's `display.chat.show_settings = true`, Chat:submit() re-parses
+  -- the rendered YAML frontmatter at the top of `chat.bufnr` and overwrites `chat.settings`.
+  -- Update that rendered YAML key in place so the applied reasoning_effort survives submit.
+  local bufnr = chat.bufnr
+  if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
+    local head = vim.api.nvim_buf_get_lines(bufnr, 0, 1, false)
+    if head[1] == "---" then
+      local lines = vim.api.nvim_buf_get_lines(bufnr, 0, 50, false)
+      local key_pat = "^" .. vim.pesc(key) .. ":%s*"
+      local target_idx = nil
+      for i = 2, #lines do
+        if lines[i] == "---" then break end
+        if lines[i]:match(key_pat) then
+          target_idx = i
+          break
+        end
+      end
+      if target_idx then
+        local ok_yaml, cc_yaml = pcall(require, "codecompanion.utils.yaml")
+        local encoded = (ok_yaml and type(cc_yaml.encode) == "function") and cc_yaml.encode(reasoning_effort)
+          or reasoning_effort
+        local was_modifiable = vim.bo[bufnr].modifiable
+        if not was_modifiable then vim.bo[bufnr].modifiable = true end
+        vim.api.nvim_buf_set_lines(bufnr, target_idx - 1, target_idx, false, { fmt("%s: %s", key, encoded) })
+        if not was_modifiable then vim.bo[bufnr].modifiable = false end
+      end
+    end
+  end
+
   return true
 end
 

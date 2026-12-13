@@ -516,7 +516,8 @@ local function execute_consultation(args, parent_chat, callback, async_delivery)
   local registry = require("hive.agents.registry")
   local chat_config = require("hive.agents.chat_config")
 
-  local advisor_type = type(args.advisor_type) == "string" and vim.trim(args.advisor_type):lower() or ""
+  local raw_advisor = type(args.advisor_type) == "string" and vim.trim(args.advisor_type) or ""
+  local lowered_advisor = raw_advisor:lower()
   local allowed = chat_config.get_allowed_subagents(parent_chat and parent_chat.bufnr, "consult")
 
   if #allowed == 0 then
@@ -527,7 +528,19 @@ local function execute_consultation(args, parent_chat, callback, async_delivery)
     return
   end
 
+  -- Resolve canonical registry name case-insensitively
+  local advisor_type = raw_advisor
   local agent = registry.get(advisor_type)
+  if not agent and lowered_advisor ~= "" then
+    for name, def in pairs(registry.agents or {}) do
+      if name:lower() == lowered_advisor then
+        advisor_type = name
+        agent = def
+        break
+      end
+    end
+  end
+
   if not agent then
     callback({
       status = "error",
@@ -544,7 +557,15 @@ local function execute_consultation(args, parent_chat, callback, async_delivery)
     return
   end
 
-  if not vim.tbl_contains(allowed, advisor_type) then
+  local allowed_canonical = nil
+  for _, name in ipairs(allowed) do
+    if name:lower() == advisor_type:lower() then
+      allowed_canonical = name
+      break
+    end
+  end
+
+  if not allowed_canonical then
     callback({
       status = "error",
       data = fmt(
@@ -556,7 +577,7 @@ local function execute_consultation(args, parent_chat, callback, async_delivery)
     return
   end
 
-  args.advisor_type = advisor_type
+  args.advisor_type = allowed_canonical
 
   local info = get_advisor_info(args.advisor_type)
 

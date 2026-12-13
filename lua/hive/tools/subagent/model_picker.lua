@@ -248,13 +248,17 @@ function M._pick_model_spec(chat, opts, on_done)
     end
 
     local resolved = resolve_adapter(selected_adapter)
-    if not resolved then
+    if not resolved or resolved.type == "acp" or type(resolved.schema) ~= "table" or type(resolved.schema.model) ~= "table" then
       select_reasoning(selected_adapter, nil)
       return
     end
 
-    local models_list = adapters_ui.list_http_models and adapters_ui.list_http_models(resolved) or nil
-    local default_model = resolved.schema and resolved.schema.model and resolved.schema.model.default
+    local models_list
+    if type(adapters_ui.list_http_models) == "function" then
+      local ok_list, list = pcall(adapters_ui.list_http_models, resolved)
+      if ok_list then models_list = list end
+    end
+    local default_model = resolved.schema.model.default
     if type(default_model) == "function" then
       local ok_def, val = pcall(default_model, resolved)
       default_model = ok_def and val or nil

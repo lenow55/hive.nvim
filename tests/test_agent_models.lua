@@ -421,4 +421,57 @@ T["models"]["lifecycle.create_child_chat passes agent adapter/model and applies 
   expect.equality(facts.applied_effort, "high")
 end
 
+T["models"]["apply_reasoning_effort syncs rendered show_settings YAML frontmatter in child chat buffer"] = function()
+  local facts = child.lua([[
+    local models = require("hive.tools.subagent.models")
+
+    local bufnr = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, {
+      "---",
+      "model: gpt-5",
+      "reasoning.effort: medium",
+      "---",
+      "",
+      "## Me",
+    })
+
+    local chat = {
+      bufnr = bufnr,
+      ui = { settings = { model = "gpt-5", ["reasoning.effort"] = "medium" } },
+      adapter = {
+        name = "openai",
+        type = "http",
+        schema = {
+          model = { default = "gpt-5" },
+          ["reasoning.effort"] = {
+            default = "medium",
+            enabled = function() return true end,
+            choices = { "xhigh", "high", "medium", "low", "none" },
+          },
+        },
+      },
+      settings = { model = "gpt-5", ["reasoning.effort"] = "medium" },
+    }
+    function chat:apply_settings(s)
+      self.settings = s
+    end
+
+    local applied = models.apply_reasoning_effort(chat, "low")
+    local buf_lines = vim.api.nvim_buf_get_lines(bufnr, 0, 5, false)
+    vim.api.nvim_buf_delete(bufnr, { force = true })
+
+    return {
+      applied = applied,
+      chat_effort = chat.settings["reasoning.effort"],
+      ui_effort = chat.ui.settings["reasoning.effort"],
+      yaml_line = buf_lines[3],
+    }
+  ]])
+
+  expect.equality(facts.applied, true)
+  expect.equality(facts.chat_effort, "low")
+  expect.equality(facts.ui_effort, "low")
+  expect.equality(facts.yaml_line, "reasoning.effort: low")
+end
+
 return T

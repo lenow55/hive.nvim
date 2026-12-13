@@ -422,4 +422,92 @@ T["restrictions"]["consult enforces advisor restriction and CodeCompanionChatToo
   expect.equality(facts.spawned_on_reject, 0)
 end
 
+T["restrictions"]["mixed-case custom agent names work across allowlists, chat_config, task, and consult"] = function()
+  local facts = child.lua([[
+    local agents = require("hive.agents")
+    local chat_config = require("hive.agents.chat_config")
+
+    agents.setup({
+      load_default_agents = false,
+      load_cwd_agents = false,
+      keymap = {},
+      definitions = {
+        CodeWorker = {
+          type = "subagent",
+          name = "CodeWorker",
+          description = "Mixed-case task worker",
+          tools = { "read_file" },
+          permissions = { can_spawn_subagents = false, can_edit_files = false, can_run_commands = false },
+        },
+        CodeReviewer = {
+          type = "subagent",
+          name = "CodeReviewer",
+          is_advisor = true,
+          description = "Mixed-case advisor",
+          tools = { "read_file" },
+          permissions = { can_spawn_subagents = false, can_edit_files = false, can_run_commands = false },
+        },
+        generic = {
+          type = "subagent",
+          name = "generic",
+          description = "Generic orchestrator",
+          tools = { "read_file", "task", "consult" },
+          permissions = { can_spawn_subagents = true, can_edit_files = false, can_run_commands = false },
+          subagents = { "CodeWorker", "codereviewer" },
+        },
+      },
+    })
+
+    local chat = _G.make_chat(150)
+    agents.activate("generic", chat, { silent = true })
+
+    local allowed_task = chat_config.get_allowed_subagents(150, "task")
+    local allowed_consult = chat_config.get_allowed_subagents(150, "consult")
+
+    chat_config.set_allowed_agents(151, { "CodeWorker" })
+    local is_allowed_exact = chat_config.is_agent_allowed(151, "CodeWorker")
+    local enabled_cnt = chat_config.get_restriction_counts(151)
+
+    local spawned_task, spawned_consult
+    local lifecycle = require("hive.tools.subagent.lifecycle")
+    lifecycle.spawn_child = function(args)
+      if args.model_type == "small" then
+        spawned_task = args.agent_name
+      else
+        spawned_consult = args.agent_name
+      end
+      return nil, nil
+    end
+
+    local task_tool = require("hive.tools.task")
+    local consult_tool = require("hive.tools.consult")
+
+    task_tool.cmds[1]({ chat = chat }, {
+      tasks = { { subagent_type = "CodeWorker", description = "work", prompt = "p" } },
+    }, { output_cb = function() end })
+
+    consult_tool.cmds[1]({ chat = chat }, {
+      advisor_type = "CodeReviewer",
+      question = "review",
+      description = "review",
+    }, { output_cb = function() end })
+
+    return {
+      allowed_task = allowed_task,
+      allowed_consult = allowed_consult,
+      is_allowed_exact = is_allowed_exact,
+      enabled_cnt = enabled_cnt,
+      spawned_task = spawned_task,
+      spawned_consult = spawned_consult,
+    }
+  ]])
+
+  expect.equality(facts.allowed_task, { "CodeWorker" })
+  expect.equality(facts.allowed_consult, { "CodeReviewer" })
+  expect.equality(facts.is_allowed_exact, true)
+  expect.equality(facts.enabled_cnt, 1)
+  expect.equality(facts.spawned_task, "CodeWorker")
+  expect.equality(facts.spawned_consult, "CodeReviewer")
+end
+
 return T

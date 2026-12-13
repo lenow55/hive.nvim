@@ -258,10 +258,11 @@ end
 local function normalize_subagent_type(subagent_type)
   local registry = require("hive.agents.registry")
 
-  if type(subagent_type) == "string" then subagent_type = vim.trim(subagent_type):lower() end
-
-  if type(subagent_type) == "string" and vim.tbl_contains(registry.get_task_subagent_names(), subagent_type) then
-    return subagent_type
+  if type(subagent_type) == "string" then
+    local lowered = vim.trim(subagent_type):lower()
+    for _, canonical in ipairs(registry.get_task_subagent_names()) do
+      if canonical:lower() == lowered then return canonical end
+    end
   end
 
   local default_type = resolve_default_subagent_type()
@@ -286,9 +287,9 @@ local function validate_and_normalize_tasks(tasks, parent_chat)
     return nil, "No task subagents are allowed for this chat/agent."
   end
 
-  local allowed_set = {}
+  local lower_to_canonical = {}
   for _, name in ipairs(allowed) do
-    allowed_set[name] = true
+    lower_to_canonical[name:lower()] = name
   end
 
   local normalized = {}
@@ -297,13 +298,14 @@ local function validate_and_normalize_tasks(tasks, parent_chat)
 
   for i, task in ipairs(tasks) do
     local raw_type = task and task.subagent_type
-    local trimmed = type(raw_type) == "string" and vim.trim(raw_type):lower() or ""
+    local trimmed = type(raw_type) == "string" and vim.trim(raw_type) or ""
+    local lowered = trimmed:lower()
 
     local chosen
-    if trimmed == "" then
+    if lowered == "" then
       chosen = default_type
-    elseif allowed_set[trimmed] then
-      chosen = trimmed
+    elseif lower_to_canonical[lowered] then
+      chosen = lower_to_canonical[lowered]
     elseif is_restricted then
       table.insert(rejected, trimmed)
     else

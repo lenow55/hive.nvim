@@ -44,6 +44,13 @@ local function all_configurable_agent_names()
   return names
 end
 
+---Normalize a single agent name for case-insensitive allowlist matching.
+---@param name string
+---@return string
+local function norm_name(name)
+  return vim.trim(name):lower()
+end
+
 ---Normalize a list of agent names into a lowercase set.
 ---@param names string[]
 ---@return table<string, boolean>
@@ -51,7 +58,7 @@ local function to_name_set(names)
   local set = {}
   for _, name in ipairs(names or {}) do
     if type(name) == "string" then
-      local normalized = vim.trim(name):lower()
+      local normalized = norm_name(name)
       if normalized ~= "" then set[normalized] = true end
     end
   end
@@ -64,7 +71,7 @@ local function maybe_normalize_all_allowed(cfg)
   if cfg.allowed_agents == nil then return end
   local all_names = all_configurable_agent_names()
   for _, name in ipairs(all_names) do
-    if not cfg.allowed_agents[name] then return end
+    if not cfg.allowed_agents[norm_name(name)] then return end
   end
   cfg.allowed_agents = nil
 end
@@ -111,7 +118,8 @@ end
 function M.is_agent_allowed(bufnr, agent_name)
   local cfg = bufnr and M._configs[bufnr]
   if not cfg or cfg.allowed_agents == nil then return true end
-  return cfg.allowed_agents[agent_name] == true
+  if type(agent_name) ~= "string" then return false end
+  return cfg.allowed_agents[norm_name(agent_name)] == true
 end
 
 ---Set explicit allowed agents list for a chat, or nil to allow all.
@@ -147,15 +155,16 @@ function M.toggle_agent(bufnr, agent_name)
   if cfg.allowed_agents == nil then
     cfg.allowed_agents = {}
     for _, name in ipairs(all_configurable_agent_names()) do
-      cfg.allowed_agents[name] = true
+      cfg.allowed_agents[norm_name(name)] = true
     end
   end
 
-  local now_enabled = not (cfg.allowed_agents[agent_name] == true)
+  local key = norm_name(agent_name)
+  local now_enabled = not (cfg.allowed_agents[key] == true)
   if now_enabled then
-    cfg.allowed_agents[agent_name] = true
+    cfg.allowed_agents[key] = true
   else
-    cfg.allowed_agents[agent_name] = nil
+    cfg.allowed_agents[key] = nil
   end
 
   maybe_normalize_all_allowed(cfg)
@@ -258,7 +267,7 @@ function M.get_allowed_subagents(bufnr, kind)
         is_restricted = true
         local agent_allowed = to_name_set(agent_def.subagents)
         for name in pairs(allowed_set) do
-          if not agent_allowed[name] then allowed_set[name] = nil end
+          if not agent_allowed[norm_name(name)] then allowed_set[name] = nil end
         end
       end
     end
@@ -276,7 +285,7 @@ function M.get_allowed_subagents(bufnr, kind)
       if cfg and cfg.allowed_agents ~= nil then
         is_restricted = true
         for name in pairs(allowed_set) do
-          if not cfg.allowed_agents[name] then allowed_set[name] = nil end
+          if not cfg.allowed_agents[norm_name(name)] then allowed_set[name] = nil end
         end
       end
       cur = (ok_h and type(hierarchy.get_parent) == "function") and hierarchy.get_parent(cur) or nil
@@ -305,7 +314,7 @@ function M.get_restriction_counts(bufnr)
 
   local enabled = 0
   for _, name in ipairs(all_names) do
-    if cfg.allowed_agents[name] then enabled = enabled + 1 end
+    if cfg.allowed_agents[norm_name(name)] then enabled = enabled + 1 end
   end
   return enabled, total, true
 end

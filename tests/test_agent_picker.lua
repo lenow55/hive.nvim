@@ -417,4 +417,43 @@ T["picker"]["winbar displays agents N/M badge only when chat has restricted agen
   expect.equality(facts.restricted_has_badge, true)
 end
 
+T["picker"]["selecting an ACP adapter in _pick_model_spec does not crash on missing schema"] = function()
+  local facts = child.lua([[
+    local picker_mod = require("hive.tools.subagent.model_picker")
+
+    package.loaded["codecompanion.adapters.ui"] = {
+      get_adapters_list = function() return { "claude_code", "openai" } end,
+      list_http_models = function(adapter)
+        -- Mirrors real CC v20.4.0 adapters/ui.lua:79 which indexes adapter.schema.model.choices
+        return adapter.schema.model.choices
+      end,
+    }
+    package.loaded["codecompanion.adapters"] = {
+      resolve = function(name)
+        if name == "claude_code" then
+          return { name = "claude_code", type = "acp" }
+        end
+        return { name = name, type = "http", schema = { model = { default = "gpt-5" } } }
+      end,
+    }
+
+    vim.ui.select = function(_items, _opts, cb)
+      cb("claude_code")
+    end
+
+    local chat = _G.make_chat(55, "claude_code", nil)
+    local chosen = nil
+    local ok, err = pcall(function()
+      picker_mod._pick_model_spec(chat, { title = "explorer" }, function(spec)
+        chosen = spec
+      end)
+    end)
+
+    return { ok = ok, err = err, chosen = chosen }
+  ]])
+
+  expect.equality(facts.ok, true, facts.err)
+  expect.equality(facts.chosen, { adapter = "claude_code" })
+end
+
 return T
