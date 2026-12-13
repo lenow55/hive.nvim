@@ -1,21 +1,9 @@
--- Tests for T-08: approval mode inheritance for hive subagents.
---
--- Two features are covered:
---   1. tools.approval_inherit (default false) — at spawn time the child's
---      approval mode is copied from the parent chat (cases 1/2 unit, case 3
---      integration through the real lifecycle.spawn_child).
---   2. The `gts` keymap (inherit_approval) — pushes the CURRENT mode of the
---      chat buffer to all hierarchy children (push semantics: overwrites
---      manual child overrides; cases 4/5/6 and the keymap wrapper case 7).
+-- Tests for approval mode inheritance: per-chat toggle (`gts`), live-sync on
+-- parent mode changes, recursive propagation across task/consult subagents
+-- (excluding swarm/team), config default override, and lifecycle cleanup.
 --
 -- The REAL `codecompanion.interactions.chat.tools.approvals` module is used
--- (it is pure: only codecompanion.config + codecompanion.utils.log), so the
--- tests exercise real get_mode/set_mode semantics against a mocked CC
--- config. hierarchy and hive.config are real (pure lua).
---
--- NOTE: every child.lua call uses string.format with ONE long-string
--- template (no `]] .. var .. "` string-concat splicing — that produced a
--- source error in the child neovim and hung the headless run).
+-- against a mocked CC config. `hierarchy`, `hive.config`, and `registry` are real.
 local MiniTest = require("mini.test")
 
 local expect = MiniTest.expect
@@ -29,9 +17,6 @@ local T = new_set({
       child.lua([[
         vim.opt.rtp:prepend(".")
 
-        -- Mock CC config BEFORE the real approvals module is first
-        -- required (it captures `config` at module load and reads
-        -- config.interactions.chat.tools.opts.approval_mode in get_mode).
         package.loaded["codecompanion.config"] = {
           interactions = { chat = { tools = { opts = { approval_mode = "ask" } } } },
           constants = { USER_ROLE = "user", SYSTEM_ROLE = "system" },
@@ -54,11 +39,7 @@ local T = new_set({
 
 T["approval_inherit"] = new_set()
 
---- Create a parent + child hierarchy pair in fresh buffers (the child
---- neovim restarts per case, so no stale state exists). The child session
---- is created manually (not through spawn_child) so approval state can be
---- controlled independently.
----@return { parent: number, child: number } bufnrs
+---@return { parent: number, child: number }
 local function make_pair()
   return child.lua([[
     local hierarchy = require("hive.agents.hierarchy")
@@ -82,19 +63,11 @@ local function make_pair()
   ]])
 end
 
---- Effective mode + whether a per-bufnr override exists. The override is
---- detected behaviorally: get_mode falls back to the (mocked) global when
---- no override is set, so probing with the global flipped to "yolo"
---- distinguishes override from fallback.
 ---@return { mode?: string, has_override?: boolean, err?: string }
 local function read_state(bufnr)
   return child.lua(string.format([[
     local cfg = package.loaded["codecompanion.config"]
     local approvals = require("codecompanion.interactions.chat.tools.approvals")
-    local ok, approval = pcall(require, "hive.tools.subagent.approval")
-    if not ok then
-      return { err = tostring(approval) }
-    end
     local orig = cfg.interactions.chat.tools.opts.approval_mode
     local mode = approvals:get_mode(%d)
     cfg.interactions.chat.tools.opts.approval_mode = "yolo"
@@ -107,47 +80,27 @@ local function read_state(bufnr)
   ]], bufnr, bufnr))
 end
 
--- Case 1 ------------------------------------------------------------------
-T["approval_inherit"]["on_child_spawned with approval_inherit=false does NOT create a per-bufnr override"] = function()
+-- Case 1: default OFF -----------------------------------------------------
+T["approval_inherit"]["default OFF: is_enabled is false and on_child_spawned creates no override"] = function()
   local pair = make_pair()
 
-  child.lua(string.format([[
+  local res = child.lua(string.format([[
     require("hive.config").setup({ tools = { approval_inherit = false } })
     local approval = require("hive.tools.subagent.approval")
+    local enabled = approval.is_enabled(%d)
     approval.on_child_spawned({ bufnr = %d }, %d)
-  ]], pair.parent, pair.child))
-
-  local state = read_state(pair.child)
-  expect.equality(state.err, nil, "on_child_spawned must not error, got: " .. tostring(state.err))
-  expect.equality(state.mode, "ask", "child must keep the global default")
-  expect.equality(state.has_override, false, "no per-bufnr override must be created")
-end
-
--- Case 2 ------------------------------------------------------------------
-T["approval_inherit"]["on_child_spawned with approval_inherit=true copies the parent mode (incl. parent override)"] = function()
-  local pair = make_pair()
-
-  -- The parent has a per-bufnr override "auto" (the global default is
-  -- "ask"), so a passing copy proves the EFFECTIVE parent mode is read.
-  child.lua(string.format([[
-    require("hive.config").setup({ tools = { approval_inherit = true } })
-    local approvals = require("codecompanion.interactions.chat.tools.approvals")
-    approvals:set_mode(%d, { mode = "auto" })
-    local approval = require("hive.tools.subagent.approval")
-    approval.on_child_spawned({ bufnr = %d }, %d)
+    return { enabled = enabled }
   ]], pair.parent, pair.parent, pair.child))
 
   local state = read_state(pair.child)
-  expect.equality(state.err, nil, "on_child_spawned must not error, got: " .. tostring(state.err))
-  expect.equality(state.mode, "auto", "child must inherit the parent's effective mode")
-  expect.equality(state.has_override, true, "the copied mode must be a per-bufnr override")
+  expect.equality(res.enabled, false)
+  expect.equality(state.mode, "ask")
+  expect.equality(state.has_override, false)
 end
 
--- Case 3 (integration) ----------------------------------------------------
-T["approval_inherit"]["lifecycle.spawn_child with approval_inherit=true copies the parent mode onto the child"] = function()
+-- Case 2: toggle ON without children + spawn-time inheritance -------------
+T["approval_inherit"]["toggle ON without children enables inheritance for subsequent spawns (unit + lifecycle.spawn_child)"] = function()
   local result = child.lua([[
-    -- Mocks for the real spawn_child path (real lifecycle, real approval,
-    -- real hierarchy; CC chat creation + agent activation are faked).
     package.loaded["codecompanion"] = {
       chat = function(_opts)
         return {
@@ -169,199 +122,469 @@ T["approval_inherit"]["lifecycle.spawn_child with approval_inherit=true copies t
     package.loaded["hive.tools.subagent.utils"] = { safe_hide_child_ui = function() end }
     package.loaded["hive.agents.navigation"] = { refresh_winbar = function() end }
 
-    require("hive.config").setup({ tools = { approval_inherit = true } })
+    require("hive.config").setup({ tools = { approval_inherit = false } })
     local approvals = require("codecompanion.interactions.chat.tools.approvals")
     local hierarchy = require("hive.agents.hierarchy")
+    local approval = require("hive.tools.subagent.approval")
+
     local parent_buf = vim.api.nvim_create_buf(false, true)
-    -- Real spawn flow: the parent already has a hierarchy session.
     hierarchy.create_session({ bufnr = parent_buf, agent_name = "build", agent_type = "agent" })
-    local parent = { bufnr = parent_buf }
-    approvals:set_mode(parent.bufnr, { mode = "yolo" })
+
+    local enabled, mode, count = approval.toggle(parent_buf)
+    approvals:set_mode(parent_buf, { mode = "yolo" })
 
     local lifecycle = require("hive.tools.subagent.lifecycle")
     local child_chat, child_bufnr = lifecycle.spawn_child({
-      parent_chat = parent,
+      parent_chat = { bufnr = parent_buf },
       agent_name = "explorer",
-      prompt = "do it",
-      description = "integration spawn",
+      prompt = "inspect",
+      description = "spawn after toggle",
     })
     assert(child_chat and child_bufnr, "spawn_child must succeed")
 
     return {
-      child = child_bufnr,
+      toggle_enabled = enabled,
+      toggle_mode = mode,
+      toggle_count = count,
+      is_enabled = approval.is_enabled(parent_buf),
       child_mode = approvals:get_mode(child_bufnr),
-      global_mode = approvals:get_mode(parent.bufnr + 9000),
-      parent_mode = approvals:get_mode(parent.bufnr),
-      is_hier_child = hierarchy.is_child(child_bufnr),
-      is_valid_buf = vim.api.nvim_buf_is_valid(child_bufnr),
+      unrelated_mode = approvals:get_mode(parent_buf + 9000),
     }
   ]])
 
-  expect.equality(result.is_valid_buf, true, "spawned child buffer must be valid")
-  expect.equality(result.is_hier_child, true, "the child must be wired into the hierarchy")
-  expect.equality(result.child_mode, "yolo", "the child must inherit the parent's effective mode")
-  expect.equality(result.global_mode, "ask", "an unrelated buffer must keep the global default")
+  expect.equality(result.toggle_enabled, true)
+  expect.equality(result.toggle_mode, "ask")
+  expect.equality(result.toggle_count, 0)
+  expect.equality(result.is_enabled, true)
+  expect.equality(result.child_mode, "yolo")
+  expect.equality(result.unrelated_mode, "ask")
 end
 
--- Case 4 ------------------------------------------------------------------
-T["approval_inherit"]["push_to_children pushes the parent mode to all children and returns the count"] = function()
+-- Case 3: toggle ON with existing children syncs immediately --------------
+T["approval_inherit"]["toggle ON immediately syncs existing valid children and skips invalid buffers"] = function()
   local pair = make_pair()
-  local extra = child.lua(string.format([[
+
+  local res = child.lua(string.format([[
     local hierarchy = require("hive.agents.hierarchy")
-    local buf = vim.api.nvim_create_buf(false, true)
+    local approvals = require("codecompanion.interactions.chat.tools.approvals")
+    local approval = require("hive.tools.subagent.approval")
+
+    local child2 = vim.api.nvim_create_buf(false, true)
+    local ghost = vim.api.nvim_create_buf(false, true)
     hierarchy.create_session({
-      bufnr = buf,
+      bufnr = child2,
       parent_bufnr = %d,
-      agent_name = "analyzer",
+      agent_name = "sage",
       agent_type = "subagent",
-      description = "Second child",
       hidden = true,
     })
-    return buf
-  ]], pair.parent))
-
-  local result = child.lua(string.format([[
-    local approvals = require("codecompanion.interactions.chat.tools.approvals")
-    approvals:set_mode(%d, { mode = "auto" })
-    local approval = require("hive.tools.subagent.approval")
-    local count = approval.push_to_children(%d)
-    return {
-      count = count,
-      child1 = approvals:get_mode(%d),
-      child2 = approvals:get_mode(%d),
-    }
-  ]], pair.parent, pair.parent, pair.child, extra))
-
-  expect.equality(result.count, 2, "both children must receive the mode")
-  expect.equality(result.child1, "auto")
-  expect.equality(result.child2, "auto")
-end
-
--- Case 5 ------------------------------------------------------------------
-T["approval_inherit"]["push_to_children on a buffer without children returns 0 without error"] = function()
-  local solo = child.lua("return vim.api.nvim_create_buf(false, true)")
-
-  local result = child.lua(string.format([[
-    local ok, approval = pcall(require, "hive.tools.subagent.approval")
-    assert(ok, "approval module must load: " .. tostring(approval))
-    return { count = approval.push_to_children(%d) }
-  ]], solo))
-  expect.equality(result.count, 0, "no children -> 0")
-
-  -- A child session whose buffer is gone (session left behind by a closed
-  -- chat) must be skipped by the buffer-validity filter.
-  local res = child.lua([[
-    local hierarchy = require("hive.agents.hierarchy")
-    local parent = vim.api.nvim_create_buf(false, true)
-    local ghost = vim.api.nvim_create_buf(false, true)
-    hierarchy.create_session({ bufnr = parent, agent_name = "build", agent_type = "agent" })
     hierarchy.create_session({
       bufnr = ghost,
-      parent_bufnr = parent,
-      agent_name = "explorer",
+      parent_bufnr = %d,
+      agent_name = "analyzer",
       agent_type = "subagent",
       hidden = true,
     })
     vim.api.nvim_buf_delete(ghost, { force = true })
-    return { parent = parent }
-  ]])
 
-  local filtered = child.lua(string.format([[
-    local approval = require("hive.tools.subagent.approval")
-    return approval.push_to_children(%d)
-  ]], res.parent))
-  expect.equality(filtered, 0, "a session whose buffer is invalid must be filtered out")
-end
-
--- Case 6 ------------------------------------------------------------------
-T["approval_inherit"]["manual override after inheritance works, and a re-push overwrites it (push semantics)"] = function()
-  local pair = make_pair()
-
-  local result = child.lua(string.format([[
-    local approvals = require("codecompanion.interactions.chat.tools.approvals")
-    local approval = require("hive.tools.subagent.approval")
-    require("hive.config").setup({ tools = { approval_inherit = true } })
     approvals:set_mode(%d, { mode = "auto" })
-
-    approval.on_child_spawned({ bufnr = %d }, %d)
-    local after_inherit = approvals:get_mode(%d)
-
-    -- The user manually switches the child (CC gty in the child buffer).
-    approvals:set_mode(%d, { mode = "yolo" })
-    local after_manual = approvals:get_mode(%d)
-
-    -- Re-push from the parent overwrites the manual override.
-    local count = approval.push_to_children(%d)
-    local after_push = approvals:get_mode(%d)
+    local enabled, mode, count = approval.toggle(%d)
 
     return {
-      after_inherit = after_inherit,
-      after_manual = after_manual,
+      enabled = enabled,
+      mode = mode,
       count = count,
-      after_push = after_push,
+      child1 = approvals:get_mode(%d),
+      child2 = approvals:get_mode(child2),
     }
-  ]], pair.parent, pair.parent, pair.child, pair.child, pair.child, pair.child, pair.parent, pair.child))
+  ]], pair.parent, pair.parent, pair.parent, pair.parent, pair.child))
 
-  expect.equality(result.after_inherit, "auto", "inheritance must set the parent's mode")
-  expect.equality(result.after_manual, "yolo", "manual override must not be blocked")
-  expect.equality(result.count, 1)
-  expect.equality(result.after_push, "auto", "re-push must overwrite the manual override (push semantics)")
+  expect.equality(res.enabled, true)
+  expect.equality(res.mode, "auto")
+  expect.equality(res.count, 2)
+  expect.equality(res.child1, "auto")
+  expect.equality(res.child2, "auto")
 end
 
--- Case 7 (bonus: keymap wrapper) ------------------------------------------
-T["approval_inherit"]["the inherit_approval keymap entry is registered and its callback pushes the mode to children"] = function()
-  local result = child.lua([[
-    -- The pre_case cc.config mock has no chat keymaps table — add one so
-    -- _setup_approval_keymap registers into the same table the callback
-    -- phase below reads.
-    package.loaded["codecompanion.config"].interactions.chat.keymaps = {}
+-- Case 4: swarm and team children are excluded ----------------------------
+T["approval_inherit"]["swarm and team children are excluded from toggle sync, push_to_children, and live-sync"] = function()
+  local pair = make_pair()
 
-    local agents = require("hive.agents")
-    agents._setup_approval_keymap()
+  local res = child.lua(string.format([[
+    local hierarchy = require("hive.agents.hierarchy")
+    local approvals = require("codecompanion.interactions.chat.tools.approvals")
+    local approval = require("hive.tools.subagent.approval")
 
-    local entry = package.loaded["codecompanion.config"].interactions.chat.keymaps["inherit_approval"]
-    assert(entry, "inherit_approval keymap must be registered")
-    assert(entry.modes and entry.modes.n, "keymap must carry resolved modes")
-    local has_gts = false
-    for _, k in ipairs(entry.modes.n) do
-      if k == "gts" then has_gts = true end
-    end
+    local swarm_w = vim.api.nvim_create_buf(false, true)
+    local swarm_pref = vim.api.nvim_create_buf(false, true)
+    local team_w = vim.api.nvim_create_buf(false, true)
+    local team_pref = vim.api.nvim_create_buf(false, true)
+    local swarm_grandchild = vim.api.nvim_create_buf(false, true)
+
+    hierarchy.create_session({ bufnr = swarm_w, parent_bufnr = %d, agent_name = "swarm_worker", agent_type = "subagent" })
+    hierarchy.create_session({ bufnr = swarm_pref, parent_bufnr = %d, agent_name = "swarm:fe", agent_type = "subagent" })
+    hierarchy.create_session({ bufnr = team_w, parent_bufnr = %d, agent_name = "team_worker", agent_type = "subagent" })
+    hierarchy.create_session({ bufnr = team_pref, parent_bufnr = %d, agent_name = "team:qa", agent_type = "subagent" })
+    hierarchy.create_session({ bufnr = swarm_grandchild, parent_bufnr = swarm_w, agent_name = "explorer", agent_type = "subagent" })
+
+    approvals:set_mode(%d, { mode = "auto" })
+    local _enabled, _mode, count_on = approval.toggle(%d)
+    approvals:set_mode(%d, { mode = "yolo" })
+    local count_push = approval.push_to_children(%d)
+
+    -- Also verify on_child_spawned skips an excluded child session
+    local swarm_spawned = vim.api.nvim_create_buf(false, true)
+    hierarchy.create_session({ bufnr = swarm_spawned, parent_bufnr = %d, agent_name = "swarm:be", agent_type = "subagent" })
+    approval.on_child_spawned({ bufnr = %d }, swarm_spawned)
+
     return {
-      has_gts = has_gts,
-      description = entry.description,
-      index = entry.index,
+      count_on = count_on,
+      count_push = count_push,
+      task_child = approvals:get_mode(%d),
+      swarm_w = approvals:get_mode(swarm_w),
+      swarm_pref = approvals:get_mode(swarm_pref),
+      team_w = approvals:get_mode(team_w),
+      team_pref = approvals:get_mode(team_pref),
+      swarm_grandchild = approvals:get_mode(swarm_grandchild),
+      swarm_spawned = approvals:get_mode(swarm_spawned),
+    }
+  ]], pair.parent, pair.parent, pair.parent, pair.parent, pair.parent, pair.parent, pair.parent, pair.parent, pair.parent, pair.parent, pair.child))
+
+  expect.equality(res.count_on, 1)
+  expect.equality(res.count_push, 1)
+  expect.equality(res.task_child, "yolo")
+  expect.equality(res.swarm_w, "ask")
+  expect.equality(res.swarm_pref, "ask")
+  expect.equality(res.team_w, "ask")
+  expect.equality(res.team_pref, "ask")
+  expect.equality(res.swarm_grandchild, "ask")
+  expect.equality(res.swarm_spawned, "ask")
+end
+
+-- Case 5: live-sync on approvals:set_mode ---------------------------------
+T["approval_inherit"]["live-sync propagates ask -> auto -> yolo -> ask via approvals:set_mode"] = function()
+  local pair = make_pair()
+
+  local res = child.lua(string.format([[
+    local approvals = require("codecompanion.interactions.chat.tools.approvals")
+    local approval = require("hive.tools.subagent.approval")
+    local unrelated = vim.api.nvim_create_buf(false, true)
+
+    approval.toggle(%d)
+
+    approvals:set_mode(%d, { mode = "auto" })
+    local m1 = approvals:get_mode(%d)
+
+    approvals:set_mode(%d, { mode = "yolo" })
+    local m2 = approvals:get_mode(%d)
+
+    approvals:set_mode(%d, { mode = "ask" })
+    local m3 = approvals:get_mode(%d)
+
+    return {
+      m1 = m1,
+      m2 = m2,
+      m3 = m3,
+      unrelated = approvals:get_mode(unrelated),
+    }
+  ]], pair.parent, pair.parent, pair.child, pair.parent, pair.child, pair.parent, pair.child))
+
+  expect.equality(res.m1, "auto")
+  expect.equality(res.m2, "yolo")
+  expect.equality(res.m3, "ask")
+  expect.equality(res.unrelated, "ask")
+end
+
+-- Case 6: live-sync on toggle_yolo_mode and reset -------------------------
+T["approval_inherit"]["live-sync propagates toggle_yolo_mode and reset (gtx) to children"] = function()
+  local pair = make_pair()
+
+  local res = child.lua(string.format([[
+    local approvals = require("codecompanion.interactions.chat.tools.approvals")
+    local approval = require("hive.tools.subagent.approval")
+
+    approval.toggle(%d)
+
+    approvals:toggle_yolo_mode(%d)
+    local after_toggle_yolo = approvals:get_mode(%d)
+
+    approvals:set_mode(%d, { mode = "yolo" })
+    local after_yolo = approvals:get_mode(%d)
+
+    approvals:reset(%d)
+    local after_reset = approvals:get_mode(%d)
+
+    return {
+      after_toggle_yolo = after_toggle_yolo,
+      after_yolo = after_yolo,
+      after_reset = after_reset,
+    }
+  ]], pair.parent, pair.parent, pair.child, pair.parent, pair.child, pair.parent, pair.child))
+
+  expect.equality(res.after_toggle_yolo, "auto")
+  expect.equality(res.after_yolo, "yolo")
+  expect.equality(res.after_reset, "ask")
+end
+
+-- Case 7: toggle OFF keeps existing child mode and stops sync/spawn -------
+T["approval_inherit"]["toggle OFF leaves existing child mode untouched and stops further spawn/live-sync"] = function()
+  local pair = make_pair()
+
+  local res = child.lua(string.format([[
+    local hierarchy = require("hive.agents.hierarchy")
+    local approvals = require("codecompanion.interactions.chat.tools.approvals")
+    local approval = require("hive.tools.subagent.approval")
+
+    approvals:set_mode(%d, { mode = "yolo" })
+    approval.toggle(%d) -- ON -> syncs child1 to yolo
+
+    local enabled_off, _mode_off, count_off = approval.toggle(%d) -- OFF
+    local child1_after_off = approvals:get_mode(%d)
+
+    -- Parent switches back to ask: child1 must NOT change
+    approvals:set_mode(%d, { mode = "ask" })
+    local child1_after_parent_change = approvals:get_mode(%d)
+
+    -- Parent switches to auto and spawns child2: child2 must NOT inherit
+    approvals:set_mode(%d, { mode = "auto" })
+    local child2 = vim.api.nvim_create_buf(false, true)
+    hierarchy.create_session({
+      bufnr = child2,
+      parent_bufnr = %d,
+      agent_name = "explorer",
+      agent_type = "subagent",
+    })
+    approval.on_child_spawned({ bufnr = %d }, child2)
+
+    return {
+      enabled_off = enabled_off,
+      count_off = count_off,
+      is_enabled = approval.is_enabled(%d),
+      child1_after_off = child1_after_off,
+      child1_after_parent_change = child1_after_parent_change,
+      child2_mode = approvals:get_mode(child2),
+    }
+  ]], pair.parent, pair.parent, pair.parent, pair.child, pair.parent, pair.child, pair.parent, pair.parent, pair.parent, pair.parent))
+
+  expect.equality(res.enabled_off, false)
+  expect.equality(res.count_off, 0)
+  expect.equality(res.is_enabled, false)
+  expect.equality(res.child1_after_off, "yolo")
+  expect.equality(res.child1_after_parent_change, "yolo")
+  expect.equality(res.child2_mode, "ask")
+end
+
+-- Case 8: per-chat isolation ----------------------------------------------
+T["approval_inherit"]["per-chat isolation: parent A (ON) and parent B (OFF) do not affect each other"] = function()
+  local res = child.lua([[
+    local hierarchy = require("hive.agents.hierarchy")
+    local approvals = require("codecompanion.interactions.chat.tools.approvals")
+    local approval = require("hive.tools.subagent.approval")
+
+    local parent_a = vim.api.nvim_create_buf(false, true)
+    local child_a = vim.api.nvim_create_buf(false, true)
+    local parent_b = vim.api.nvim_create_buf(false, true)
+    local child_b = vim.api.nvim_create_buf(false, true)
+
+    hierarchy.create_session({ bufnr = parent_a, agent_name = "build", agent_type = "agent" })
+    hierarchy.create_session({ bufnr = child_a, parent_bufnr = parent_a, agent_name = "explorer", agent_type = "subagent" })
+    hierarchy.create_session({ bufnr = parent_b, agent_name = "build", agent_type = "agent" })
+    hierarchy.create_session({ bufnr = child_b, parent_bufnr = parent_b, agent_name = "explorer", agent_type = "subagent" })
+
+    approval.toggle(parent_a) -- A ON, B stays OFF
+    approvals:set_mode(parent_a, { mode = "yolo" })
+    approvals:set_mode(parent_b, { mode = "auto" })
+
+    local child_b2 = vim.api.nvim_create_buf(false, true)
+    approval.on_child_spawned({ bufnr = parent_b }, child_b2)
+
+    return {
+      a_enabled = approval.is_enabled(parent_a),
+      b_enabled = approval.is_enabled(parent_b),
+      child_a = approvals:get_mode(child_a),
+      child_b = approvals:get_mode(child_b),
+      child_b2 = approvals:get_mode(child_b2),
     }
   ]])
 
-  expect.equality(result.has_gts, true, "the default gts binding must be present")
-  expect.equality(type(result.index), "number", "keymap must carry an action-palette index")
+  expect.equality(res.a_enabled, true)
+  expect.equality(res.b_enabled, false)
+  expect.equality(res.child_a, "yolo")
+  expect.equality(res.child_b, "ask")
+  expect.equality(res.child_b2, "ask")
+end
 
-  -- Now drive the callback against a real parent/child pair.
+-- Case 9: manual child override (last-write-wins) -------------------------
+T["approval_inherit"]["manual child override works independently and is overwritten by next parent mode change"] = function()
   local pair = make_pair()
-  local notified = child.lua(string.format([[
+
+  local res = child.lua(string.format([[
     local approvals = require("codecompanion.interactions.chat.tools.approvals")
+    local approval = require("hive.tools.subagent.approval")
+
     approvals:set_mode(%d, { mode = "auto" })
-    local cc_config = package.loaded["codecompanion.config"]
-    local notify_log = {}
-    local orig_notify = vim.notify
-    vim.notify = function(msg, _level) table.insert(notify_log, msg) end
-    local ok, err = pcall(cc_config.interactions.chat.keymaps["inherit_approval"].callback, { bufnr = %d })
-    vim.notify = orig_notify
+    approval.toggle(%d) -- ON -> child becomes auto
+
+    -- Manual gty inside child buffer
+    approvals:set_mode(%d, { mode = "yolo" })
+    local parent_after_child = approvals:get_mode(%d)
+    local child_after_manual = approvals:get_mode(%d)
+
+    -- Next parent mode change overwrites child
+    approvals:set_mode(%d, { mode = "ask" })
+    local child_after_parent = approvals:get_mode(%d)
+
     return {
-      ok = ok,
-      err = ok and nil or tostring(err),
-      notified = notify_log,
+      parent_after_child = parent_after_child,
+      child_after_manual = child_after_manual,
+      child_after_parent = child_after_parent,
+    }
+  ]], pair.parent, pair.parent, pair.child, pair.parent, pair.child, pair.parent, pair.child))
+
+  expect.equality(res.parent_after_child, "auto")
+  expect.equality(res.child_after_manual, "yolo")
+  expect.equality(res.child_after_parent, "ask")
+end
+
+-- Case 10: nested descendants (parent -> child -> grandchild) -------------
+T["approval_inherit"]["nested descendants: live-sync and spawn inheritance propagate through parent -> child -> grandchild"] = function()
+  local pair = make_pair()
+
+  local res = child.lua(string.format([[
+    local hierarchy = require("hive.agents.hierarchy")
+    local approvals = require("codecompanion.interactions.chat.tools.approvals")
+    local approval = require("hive.tools.subagent.approval")
+
+    approvals:set_mode(%d, { mode = "auto" })
+    approval.toggle(%d)
+
+    -- Child spawns grandchild while parent has inheritance ON
+    local grandchild = vim.api.nvim_create_buf(false, true)
+    approval.on_child_spawned({ bufnr = %d }, grandchild)
+    local grandchild_on_spawn = approvals:get_mode(grandchild)
+
+    hierarchy.create_session({
+      bufnr = grandchild,
+      parent_bufnr = %d,
+      agent_name = "analyzer",
+      agent_type = "subagent",
+    })
+
+    -- Parent switches to yolo -> both child and grandchild update
+    approvals:set_mode(%d, { mode = "yolo" })
+
+    return {
+      grandchild_on_spawn = grandchild_on_spawn,
+      child_after = approvals:get_mode(%d),
+      grandchild_after = approvals:get_mode(grandchild),
+    }
+  ]], pair.parent, pair.parent, pair.child, pair.child, pair.parent, pair.child))
+
+  expect.equality(res.grandchild_on_spawn, "auto")
+  expect.equality(res.child_after, "yolo")
+  expect.equality(res.grandchild_after, "yolo")
+end
+
+-- Case 11: config default tools.approval_inherit = true -------------------
+T["approval_inherit"]["config tools.approval_inherit=true defaults root chats ON (not children) and remains toggleable per chat"] = function()
+  local pair = make_pair()
+
+  local res = child.lua(string.format([[
+    require("hive.config").setup({ tools = { approval_inherit = true } })
+    local approvals = require("codecompanion.interactions.chat.tools.approvals")
+    local approval = require("hive.tools.subagent.approval")
+    approval.setup()
+
+    local root_default = approval.is_enabled(%d)
+    local child_default = approval.is_enabled(%d)
+
+    approvals:set_mode(%d, { mode = "auto" })
+    local child_synced = approvals:get_mode(%d)
+
+    -- Toggle OFF for this root chat only
+    local enabled_after_toggle = approval.toggle(%d)
+    approvals:set_mode(%d, { mode = "yolo" })
+    local child_after_off = approvals:get_mode(%d)
+
+    local other_root = vim.api.nvim_create_buf(false, true)
+    local other_root_enabled = approval.is_enabled(other_root)
+
+    return {
+      root_default = root_default,
+      child_default = child_default,
+      child_synced = child_synced,
+      enabled_after_toggle = enabled_after_toggle,
+      child_after_off = child_after_off,
+      other_root_enabled = other_root_enabled,
+    }
+  ]], pair.parent, pair.child, pair.parent, pair.child, pair.parent, pair.parent, pair.child))
+
+  expect.equality(res.root_default, true)
+  expect.equality(res.child_default, false)
+  expect.equality(res.child_synced, "auto")
+  expect.equality(res.enabled_after_toggle, false)
+  expect.equality(res.child_after_off, "auto")
+  expect.equality(res.other_root_enabled, true)
+end
+
+-- Case 12: BufWipeout cleanup ---------------------------------------------
+T["approval_inherit"]["BufWipeout cleans up per-chat override state"] = function()
+  local res = child.lua([[
+    local approval = require("hive.tools.subagent.approval")
+    local buf = vim.api.nvim_create_buf(false, true)
+
+    approval.toggle(buf)
+    local before_wipe = approval._overrides[buf]
+    local has_autocmd_before = approval._wipeout_autocmds[buf] ~= nil
+
+    vim.api.nvim_buf_delete(buf, { force = true })
+
+    return {
+      before_wipe = before_wipe,
+      has_autocmd_before = has_autocmd_before,
+      after_wipe = approval._overrides[buf],
+      has_autocmd_after = approval._wipeout_autocmds[buf] ~= nil,
+    }
+  ]])
+
+  expect.equality(res.before_wipe, true)
+  expect.equality(res.has_autocmd_before, true)
+  expect.equality(res.after_wipe, nil)
+  expect.equality(res.has_autocmd_after, false)
+end
+
+-- Case 13: setup() hook idempotency ---------------------------------------
+T["approval_inherit"]["approval.setup() is idempotent and does not double-wrap set_mode"] = function()
+  local pair = make_pair()
+
+  local res = child.lua(string.format([[
+    local approvals = require("codecompanion.interactions.chat.tools.approvals")
+    local approval = require("hive.tools.subagent.approval")
+
+    approval.setup()
+    local fn1 = approvals.set_mode
+    approval.setup()
+    approval.setup()
+    local fn2 = approvals.set_mode
+
+    approval.toggle(%d)
+
+    local notify_count = 0
+    local orig_notify = vim.notify
+    vim.notify = function(_msg, _level) notify_count = notify_count + 1 end
+    approvals:set_mode(%d, { mode = "yolo" })
+    vim.notify = orig_notify
+
+    return {
+      same_fn = fn1 == fn2,
+      notify_count = notify_count,
       child_mode = approvals:get_mode(%d),
     }
   ]], pair.parent, pair.parent, pair.child))
 
-  expect.equality(notified.ok, true, "the keymap callback must not error, got: " .. tostring(notified.err))
-  expect.equality(notified.child_mode, "auto", "the callback must push the parent's mode to the child")
-  expect.equality(
-    true,
-    notified.notified[1] and notified.notified[1]:find("1 subagent", 1, true) ~= nil,
-    "the callback must notify about the pushed subagent count"
-  )
+  expect.equality(res.same_fn, true)
+  expect.equality(res.notify_count, 1)
+  expect.equality(res.child_mode, "yolo")
 end
 
 return T
