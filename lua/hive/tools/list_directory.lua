@@ -1,5 +1,5 @@
 -- List directory tool for agents to explore directory structure
--- Provides a safe way to list files without cmd_runner access
+-- Provides a safe way to list files without run_command access
 -- Uses vim.fs for cross-platform compatibility
 
 local log = require("codecompanion.utils.log")

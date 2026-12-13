@@ -8,7 +8,7 @@ Author: bassamsdata | github.com/bassamsdata/hive.nvim
 
 -- hive
 -- Hive: multi-agent orchestration for CodeCompanion.nvim
--- Provides: spinner, tools (get_diagnostics, task, ask_user), agents, and skills
+-- Provides: spinner, tools (task, consult, todo, plan, swarm, team), agents, and skills
 
 local M = {}
 

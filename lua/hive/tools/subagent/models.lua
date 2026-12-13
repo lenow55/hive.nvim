@@ -8,7 +8,7 @@ Author: bassamsdata | github.com/bassamsdata/hive.nvim
 
 -- Shared model utilities for subagents
 -- Consolidates model validation, pattern matching, and validation logic
--- Used by: lifecycle.lua, task.lua, consult.lua, cmd_runner.lua
+-- Used by: lifecycle.lua, task.lua, consult.lua
 
 local log = require("codecompanion.utils.log")
 local fmt = string.format

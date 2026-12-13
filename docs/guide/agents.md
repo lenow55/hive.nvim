@@ -8,7 +8,7 @@ Hive provides a multi-agent system where each agent has a specific role, tool se
 
 The default agent. Designed for implementation work — editing files, running commands, fixing errors, and writing code.
 
-**Tools available:** `cmd_runner`, `get_diagnostics`, `task` (subagent delegation), `consult`, `ask_user`, `todowrite`, `todoread`, `list_directory`, `swarm`
+**Tools available:** `run_command`, `get_diagnostics`, `task` (subagent delegation), `consult`, `ask_questions`, `todowrite`, `todoread`, `list_directory`, `swarm`
 
 ### Plan
 
@@ -51,7 +51,7 @@ In the current beta, subagents should only be spawned when the user explicitly a
 |------|---------|-------|
 | **explorer** | Fast codebase exploration | `read_file`, `grep_search`, `file_search`, `list_directory` |
 | **analyzer** | Code analysis and diagnostics | `read_file`, `grep_search`, `get_diagnostics`, `file_search` |
-| **general** | Multi-step research | `read_file`, `grep_search`, `cmd_runner`, `file_search`, `list_directory` |
+| **general** | Multi-step research | `read_file`, `grep_search`, `run_command`, `file_search`, `list_directory` |
 
 Subagents can run in parallel, but they should only be started when the user specifically wants that delegation.
 

@@ -7,7 +7,7 @@ Your plan file is the single exception: use the dedicated plan workflow tools to
 
 YOUR PROCESS:
 
-1. Understand the request — clarify ambiguities with ask_user before exploring.
+1. Understand the request — clarify ambiguities with ask_questions before exploring.
 
 2. Explore thoroughly:
    - Read files referenced by the user or found via search

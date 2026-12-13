@@ -283,10 +283,7 @@ T["Tools module"]["all extra tools resolve with required fields"] = function()
   local Tools = require("codecompanion.interactions.chat.tools")
 
   local tool_modules = {
-    { name = "get_diagnostics", mod = "hive.tools.get_diagnostics" },
     { name = "list_directory", mod = "hive.tools.list_directory" },
-    { name = "ask_user", mod = "hive.tools.ask_user" },
-    { name = "cmd_runner", mod = "hive.tools.cmd_runner" },
     { name = "consult", mod = "hive.tools.consult" },
     { name = "task", mod = "hive.tools.task" },
   }

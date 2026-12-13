@@ -386,7 +386,7 @@ function M._setup_keymap_help()
   keymap_help.setup()
 end
 
----Register tools (task, ask_user, skill) globally
+---Register hive tools globally
 ---@private
 function M._register_tools()
   local ok, cc_config = pcall(require, "codecompanion.config")
@@ -402,18 +402,6 @@ function M._register_tools()
     end,
     description = task_tool.schema and task_tool.schema["function"] and task_tool.schema["function"].description
       or "Delegate tasks to specialized subagents (single or parallel)",
-    opts = {},
-  }
-
-  local ask_user_tool = require("hive.tools.ask_user")
-  chat_tools["ask_user"] = {
-    callback = function()
-      return ask_user_tool
-    end,
-    description = ask_user_tool.schema
-        and ask_user_tool.schema["function"]
-        and ask_user_tool.schema["function"].description
-      or "Ask the user clarifying questions",
     opts = {},
   }
 
@@ -475,22 +463,6 @@ function M._register_tools()
         and consult_tool.schema["function"].description
       or "Consult specialist advisors for expert guidance",
     opts = {},
-  }
-
-  local cmd_runner_tool = require("hive.tools.cmd_runner")
-  chat_tools["cmd_runner"] = {
-    callback = function()
-      return cmd_runner_tool
-    end,
-    description = cmd_runner_tool.schema
-        and cmd_runner_tool.schema["function"]
-        and cmd_runner_tool.schema["function"].description
-      or "Run shell commands with timeout and filtering",
-    opts = vim.tbl_deep_extend("force", {
-      allowed_in_yolo_mode = false,
-      require_approval_before = true,
-      require_cmd_approval = true,
-    }, chat_tools["cmd_runner"] and chat_tools["cmd_runner"].opts or {}),
   }
 end
 

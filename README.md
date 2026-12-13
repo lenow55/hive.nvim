@@ -17,7 +17,7 @@ Requires Neovim >= 0.11 and a working codecompanion.nvim installation.
 ## Features
 
 - **Multi-agent system** — role-based agents (build, plan) with tool isolation, parallel subagent delegation, and expert advisor consultations
-- **Extended tools** — diagnostics, task delegation, consult, ask_user, command runner, todo tracking, directory listing, and swarm orchestration
+- **Extended tools** — task delegation, consult, plan workflow, todo tracking, directory listing, and swarm orchestration (while using CodeCompanion's built-in `run_command`, `get_diagnostics`, `grep_search`, and `ask_questions` directly)
 - **Spinner and notifications** for long-running operations
 
 ## Installation
@@ -146,29 +146,7 @@ agents = {
 
 ## Tools
 
-### get_diagnostics
-
-Retrieves LSP diagnostics (errors, warnings, info, hints) from any file. Works in the background with the LSP servers -- it does not open buffers in the editor or load files into the LSP beyond what is needed for diagnostics. This keeps the LSP server's memory footprint unchanged.
-
-### cmd_runner
-
-Enhanced shell command runner built on top of codecompanion's builtin. Adds:
-
-- **Timeout**: configurable per-command timeout (default 60s) with a visible countdown timer
-- **Safety classification**: commands matching dangerous patterns (recursive deletion, system modification) require explicit user approval
-- **Allow/block lists**: `auto_allow_patterns` for commands that run without approval, `always_confirm_patterns` for commands that always require confirmation
-
-```lua
-tools = {
-  cmd_runner = {
-    opts = {
-      timeout = 60,
-      auto_allow_patterns = { "make *", "npm test*" },
-      always_confirm_patterns = { "rm *", "docker *" },
-    },
-  },
-}
-```
+Hive adds multi-agent and workflow tools on top of CodeCompanion's built-in tools (`read_file`, `edit_file`, `grep_search`, `file_search`, `run_command`, `get_diagnostics`, `ask_questions`, etc.).
 
 ### task
 
@@ -177,10 +155,6 @@ Delegates work to specialized subagents. Supports single or parallel execution. 
 ### consult
 
 Spawns advisor subagents for expert guidance. Unlike task delegation (for work completion), consult is for getting opinions and recommendations. Supports follow-up questions to an existing consultation.
-
-### ask_user
-
-Interactive question forms rendered in a floating window. Supports free-text input, single-choice, and multi-choice questions. The agent uses this when it needs clarification before proceeding.
 
 ### todowrite / todoread
 
@@ -221,7 +195,6 @@ All keymaps are configurable through `agents.keymap` in the config. The default 
 | `]S` / `]l` | List subagents |
 | `]T` | View task list (floating) |
 | `]t` | Toggle task list (split) |
-| `gH` / `]q` | Toggle ask_user form |
 | `gm` / `]m` | Set subagent model |
 | `gts` | Push the current approval mode to all subagents of this chat |
 | `]?` | Keymap help |
@@ -258,7 +231,6 @@ Full default configuration:
       list_subagents = { modes = { n = { "]S", "]l" } }, desc = "List subagents" },
       todo_viewer = { modes = { n = "]T" }, desc = "View task list" },
       todo_split = { modes = { n = "]t" }, desc = "Toggle split task list" },
-      toggle_ask_user = { modes = { n = { "gH", "]q" } }, desc = "Toggle ask_user form" },
       subagent_model = { modes = { n = { "gm", "]m" } }, desc = "Set subagent model" },
       inherit_approval = { modes = { n = { "gts" } }, desc = "Inherit approval mode to subagents" },
       hive_keymap_help = { modes = { n = "]?" }, desc = "Hive keymap reference" },
@@ -273,14 +245,8 @@ Full default configuration:
   },
 
   tools = {
-    cmd_runner = {
-      enabled = true,
-      opts = {
-        timeout = 60,
-        auto_allow_patterns = {},
-        always_confirm_patterns = {},
-      },
-    },
+    async_delivery = false,
+    approval_inherit = false,
   },
 }
 ```

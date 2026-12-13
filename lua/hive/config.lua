@@ -20,7 +20,6 @@ local function _default_keymaps(p)
     list_subagents   = { modes = { n = { p .. "S", p .. "l" } }, desc = "List subagents" },
     todo_viewer      = { modes = { n = p .. "T" }, desc               = "View task list" },
     todo_split       = { modes = { n = p .. "t" }, desc               = "Toggle split task list" },
-    toggle_ask_user  = { modes = { n = { "gH",     p .. "q" } }, desc = "Toggle ask_user form" },
     subagent_model   = { modes = { n = { "gm",     p .. "m" } }, desc = "Set subagent model" },
     inherit_approval = { modes = { n = { "gts" } }, desc             = "Inherit approval mode to subagents" },
     hive_keymap_help = { modes = { n = p .. "?" }, desc               = "Hive keymap reference" },
@@ -109,7 +108,6 @@ M.defaults = {
   },
 
   tools = {
-    get_diagnostics = { enabled = true },
     task = { enabled = true },
     -- Deliver task batch results as separate messages when the parent chat is
     -- idle, instead of blocking the tool call until the batch finishes.
@@ -143,21 +141,9 @@ M.defaults = {
     write_plan_file = { enabled = true },
     read_plan_file = { enabled = true },
     exit_plan_mode = { enabled = true },
-    ask_user = { enabled = true },
     list_directory = { enabled = true },
-    grep_search = { enabled = true },
     todowrite = { enabled = true },
     todoread = { enabled = true },
-    cmd_runner = {
-      enabled = true,
-      opts = {
-        timeout = 60, -- in seconds
-        auto_allow_patterns = {},
-        always_confirm_patterns = {},
-        show_timer_after = 5, -- in seconds
-        show_spinner = true,
-      },
-    },
     -- [[ Swarm Tools ]]
     swarm = { enabled = true },
     claim_task = { enabled = true },
