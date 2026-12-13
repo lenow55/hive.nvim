@@ -79,6 +79,17 @@ The `consult` tool lets agents get expert opinions from specialist advisors:
 
 Advisors read relevant files and provide informed guidance without making changes.
 
+## Per-Chat Subagent & Model Picker (`gm` / `]m`)
+
+Press `gm` or `]m` in any CodeCompanion chat buffer to open the interactive agent & model picker (`snacks.picker`, with a `vim.ui.select` fallback when `snacks.nvim` is not installed).
+
+All `task` and `consult` agents are enabled by default. From the picker you can:
+
+- Restrict which `task`/`consult` agents are available in the current chat (`<Space>` / `<CR>`, with `<Tab>` multi-select). Changes immediately update the chat's `task`/`consult` tool schemas and show an `agents: N/M` badge in the winbar.
+- Override `adapter`, `model`, and `reasoning_effort` per agent (or for multiple `<Tab>`-selected agents) scoped to the current chat and its spawned subagent tree (`m` / `<M-m>`).
+- Switch **all** `task`/`consult` agents to the current chat's model in a single keypress (`p` / `<M-p>`), or pick one model for all agents (`M` / `<M-a>`).
+- Clear an individual agent's override (`x` / `<M-x>`) or reset all restrictions and overrides for the chat (`r` / `<M-r>`).
+
 ## Custom Agents
 
 See [Custom Agents](/guide/custom-agents) for creating your own agents.

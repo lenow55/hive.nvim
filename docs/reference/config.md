@@ -86,7 +86,36 @@ agents = {
 
 ## Model Configuration
 
-Override models globally:
+Models are resolved for `task` subagents and `consult` advisors in the following priority order:
+
+1. **Per-chat override** set via the interactive agent picker (`gm` / `]m`) — inherited down the spawned subagent tree.
+2. **Per-agent definition / Markdown frontmatter** (`adapter`, `model`, `reasoning_effort`).
+3. **Legacy global fallback** (`small_model` / `big_model` in config or `vim.g.HIVE_SMALL_MODEL` / `vim.g.HIVE_BIG_MODEL`).
+4. **Parent chat** adapter and model.
+
+Configure per-agent defaults in `agents.definitions` (or in `.md` frontmatter):
+
+```lua
+agents = {
+  definitions = {
+    explorer = {
+      adapter = "openai",
+      model = "gpt-5-mini",
+      reasoning_effort = "low",
+    },
+    sage = {
+      adapter = "openrouter",
+      model = "anthropic/claude-opus-4",
+      reasoning_effort = "high",
+    },
+    generic = {
+      subagents = { "explorer", "analyzer" },
+    },
+  },
+}
+```
+
+Legacy global fallback overrides are still supported:
 
 ```lua
 vim.g.HIVE_SMALL_MODEL = "openai/gpt-4.1-mini"

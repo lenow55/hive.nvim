@@ -29,7 +29,7 @@ All keymaps are configurable through `agents.keymap` in the [config](/reference/
 |--------|------|-------------|
 | `]T` | `todo_viewer` | View task list (floating window) |
 | `]t` | `todo_split` | Toggle task list (split) |
-| `gm` / `]m` | `subagent_model` | Set subagent model (small/big) |
+| `gm` / `]m` | `subagent_model` | Configure subagents & models (per-chat picker) |
 
 ### Debug
 
@@ -58,6 +58,22 @@ These are active in the floating todo viewer (`]T`):
 |-----|--------|
 | `q` / `<Esc>` / `<CR>` | Close viewer |
 | `R` | Refresh |
+
+## Subagent & Model Picker Keymaps
+
+These are active inside the `snacks.picker` opened by `gm` / `]m`:
+
+| Key | Action |
+|-----|--------|
+| `<Space>` / `<CR>` | Toggle agent availability for this chat |
+| `<Tab>` / `<S-Tab>` | Multi-select agents for batch toggle or model override |
+| `m` / `<M-m>` | Set adapter, model & reasoning effort for agent(s) |
+| `p` / `<M-p>` | Switch all `task`/`consult` agents to current chat model (1 keypress) |
+| `M` / `<M-a>` | Pick one adapter, model & reasoning effort for all agents |
+| `x` / `<M-x>` | Clear model override for agent(s) |
+| `r` / `<M-r>` | Reset all restrictions and model overrides for this chat |
+| `/` | Fuzzy search agents |
+| `q` / `<Esc>` | Close picker |
 
 ## Changing the Prefix
 
