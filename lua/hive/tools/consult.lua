@@ -514,12 +514,24 @@ end
 ---@param async_delivery? boolean Release the orchestrator at dispatch and deliver the result when the parent is idle
 local function execute_consultation(args, parent_chat, callback, async_delivery)
   local registry = require("hive.agents.registry")
+  local chat_config = require("hive.agents.chat_config")
 
-  local agent = registry.get(args.advisor_type)
+  local advisor_type = type(args.advisor_type) == "string" and vim.trim(args.advisor_type):lower() or ""
+  local allowed = chat_config.get_allowed_subagents(parent_chat and parent_chat.bufnr, "consult")
+
+  if #allowed == 0 then
+    callback({
+      status = "error",
+      data = "No advisors are allowed for this chat/agent.",
+    })
+    return
+  end
+
+  local agent = registry.get(advisor_type)
   if not agent then
     callback({
       status = "error",
-      data = fmt("Unknown advisor type: %s", args.advisor_type),
+      data = fmt("Unknown advisor type: %s", tostring(args.advisor_type)),
     })
     return
   end
@@ -527,10 +539,24 @@ local function execute_consultation(args, parent_chat, callback, async_delivery)
   if not agent.is_advisor then
     callback({
       status = "error",
-      data = fmt("'%s' is not an advisor (use task tool for regular subagents)", args.advisor_type),
+      data = fmt("'%s' is not an advisor (use task tool for regular subagents)", advisor_type),
     })
     return
   end
+
+  if not vim.tbl_contains(allowed, advisor_type) then
+    callback({
+      status = "error",
+      data = fmt(
+        "Advisor '%s' is not allowed for this chat/agent. Allowed advisors: %s",
+        advisor_type,
+        table.concat(allowed, ", ")
+      ),
+    })
+    return
+  end
+
+  args.advisor_type = advisor_type
 
   local info = get_advisor_info(args.advisor_type)
 
@@ -735,13 +761,16 @@ end
 -- ============================================================================
 
 ---Build the consult tool description, embedding a live roster of available
----advisors (built-in plus markdown-defined) so the LLM knows who it can
----consult. Markdown agents are loaded before the agents module registers
----the consult tool, so the roster already includes them at require time.
+---advisors (built-in plus markdown-defined) filtered to `allowed_names` when given.
+---@param allowed_names? string[]
 ---@return string
-local function build_consult_description()
+local function build_consult_description(allowed_names)
+  if allowed_names ~= nil and #allowed_names == 0 then
+    return "No advisors are currently enabled for this chat/agent. Do not call this tool."
+  end
+
   local registry = require("hive.agents.registry")
-  local roster = registry.subagent_roster({ advisor = true })
+  local roster = registry.subagent_roster({ advisor = true }, allowed_names)
 
   local lines = {
     "Consult a specialist advisor for expert guidance on complex decisions, code review, or analysis.",
@@ -771,9 +800,67 @@ local function build_consult_description()
   return table.concat(lines, "\n")
 end
 
+---Build a fresh, independent JSON schema for the consult tool.
+---When `allowed_names` is empty, omits `enum` (never emits invalid `enum = {}`).
+---@param allowed_names? string[]
+---@return table
+local function build_consult_schema(allowed_names)
+  local registry = require("hive.agents.registry")
+  local names = allowed_names ~= nil and vim.deepcopy(allowed_names) or registry.get_advisor_names()
+
+  local advisor_prop = {
+    type = "string",
+    description = #names > 0
+        and "Which specialist to consult: see the advisor types listed in the tool description"
+      or "No advisors are currently enabled for this chat/agent.",
+  }
+  if #names > 0 then advisor_prop.enum = names end
+
+  return {
+    type = "function",
+    ["function"] = {
+      name = "consult",
+      description = build_consult_description(allowed_names),
+      parameters = {
+        type = "object",
+        properties = {
+          advisor_type = advisor_prop,
+          question = {
+            type = "string",
+            description = "Your specific question or what you need guidance on. Be detailed and specific for better advice.",
+          },
+          description = {
+            type = "string",
+            description = "Brief one-line description of what you're consulting about (shown to user in status)",
+          },
+          context = {
+            type = "string",
+            description = "Optional additional context: relevant file paths, code snippets, constraints, or background information that would help the advisor.",
+          },
+          urgency = {
+            type = "string",
+            enum = { "blocking", "important", "nice_to_have" },
+            description = "How urgent is this consultation? 'blocking' = can't proceed without answer, 'important' = significant decision, 'nice_to_have' = optimization/improvement",
+          },
+          follow_up = {
+            type = "boolean",
+            description = "Set to true to send a follow-up question to an existing consultation (requires consultation_id). Only include this field when sending a follow-up.",
+          },
+          consultation_id = {
+            type = "string",
+            description = "The ID of a previous consultation to send a follow-up to (returned in previous consultation result). Only include this field when follow_up is true.",
+          },
+        },
+        required = { "advisor_type", "question", "description" },
+      },
+    },
+  }
+end
+
 ---@class CodeCompanion.Tool.Consult: CodeCompanion.Tools.Tool
 return {
   name = "consult",
+  build_schema = build_consult_schema,
   cmds = {
     ---Execute the consult tool (async pattern)
     ---@param tools CodeCompanion.Tools
@@ -825,49 +912,7 @@ return {
       return nil
     end),
   },
-  schema = {
-    type = "function",
-    ["function"] = {
-      name = "consult",
-      description = build_consult_description(),
-      parameters = {
-        type = "object",
-        properties = {
-          advisor_type = {
-            type = "string",
-            enum = require("hive.agents.registry").get_advisor_names(),
-            description = "Which specialist to consult: see the advisor types listed in the tool description",
-          },
-          question = {
-            type = "string",
-            description = "Your specific question or what you need guidance on. Be detailed and specific for better advice.",
-          },
-          description = {
-            type = "string",
-            description = "Brief one-line description of what you're consulting about (shown to user in status)",
-          },
-          context = {
-            type = "string",
-            description = "Optional additional context: relevant file paths, code snippets, constraints, or background information that would help the advisor.",
-          },
-          urgency = {
-            type = "string",
-            enum = { "blocking", "important", "nice_to_have" },
-            description = "How urgent is this consultation? 'blocking' = can't proceed without answer, 'important' = significant decision, 'nice_to_have' = optimization/improvement",
-          },
-          follow_up = {
-            type = "boolean",
-            description = "Set to true to send a follow-up question to an existing consultation (requires consultation_id). Only include this field when sending a follow-up.",
-          },
-          consultation_id = {
-            type = "string",
-            description = "The ID of a previous consultation to send a follow-up to (returned in previous consultation result). Only include this field when follow_up is true.",
-          },
-        },
-        required = { "advisor_type", "question", "description" },
-      },
-    },
-  },
+  schema = build_consult_schema(nil),
   handlers = {
     on_exit = compat.handler_on_exit(function(_self, _meta)
       log:trace("[Consult Tool] on_exit handler executed")

@@ -224,6 +224,22 @@ function M._setup_chat_events()
       M._apply_agent_system_prompt(chat, agent, agent_name)
     end,
   })
+
+  vim.api.nvim_create_autocmd("User", {
+    pattern = "CodeCompanionChatToolAdded",
+    callback = function(event)
+      local data = event.data
+      if not data or not data.bufnr then return end
+      if data.tool ~= "task" and data.tool ~= "consult" then return end
+
+      local ok, codecompanion = pcall(require, "codecompanion")
+      if not ok then return end
+      local chat_ok, chat = pcall(codecompanion.buf_get_chat, data.bufnr)
+      if not chat_ok or not chat then return end
+
+      M.sync_tool_schemas(chat)
+    end,
+  })
 end
 
 ---Setup single keymap for agent switching
@@ -708,6 +724,7 @@ function M.activate(agent_name, chat, opts)
   if current_agent then M._cleanup_current_agent(chat, current_agent) end
   M._apply_agent(chat, agent, agent_name, opts.parent_chat)
   M._chat_agents[chat.bufnr] = agent_name
+  M.sync_tool_schemas(chat)
 
   if previous_agent and agent.type == "agent" then
     local reminder = build_agent_change_reminder(previous_agent, agent_name)
@@ -810,6 +827,37 @@ function M._apply_agent(chat, agent, agent_name, parent_chat)
   if chat.context then
     if chat.context.clear_rendered then chat.context:clear_rendered() end
     if chat.context.render then chat.context:render() end
+  end
+end
+
+---Synchronize per-chat `task` and `consult` tool schemas with the effective
+---subagent allowlists (agent.subagents intersected with per-chat restrictions).
+---Always assigns fresh deep-copied schemas so global templates and other chats
+---are never mutated.
+---@param chat table|nil
+function M.sync_tool_schemas(chat)
+  if not chat or not chat.tool_registry then return end
+  local in_use = chat.tool_registry.in_use
+  local schemas = chat.tool_registry.schemas
+  if type(in_use) ~= "table" or type(schemas) ~= "table" then return end
+
+  local ok_cfg, chat_config = pcall(require, "hive.agents.chat_config")
+  if not ok_cfg or not chat_config then return end
+
+  if in_use.task then
+    local ok_task, task_tool = pcall(require, "hive.tools.task")
+    if ok_task and type(task_tool.build_schema) == "function" then
+      local allowed_task = chat_config.get_allowed_subagents(chat.bufnr, "task")
+      schemas["<tool>task</tool>"] = task_tool.build_schema(allowed_task)
+    end
+  end
+
+  if in_use.consult then
+    local ok_consult, consult_tool = pcall(require, "hive.tools.consult")
+    if ok_consult and type(consult_tool.build_schema) == "function" then
+      local allowed_consult = chat_config.get_allowed_subagents(chat.bufnr, "consult")
+      schemas["<tool>consult</tool>"] = consult_tool.build_schema(allowed_consult)
+    end
   end
 end
 

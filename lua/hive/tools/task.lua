@@ -136,7 +136,7 @@ local _batch_counter = 0
 function TaskBatch.new(args)
   local self = setmetatable({}, TaskBatch)
 
-  self.tasks = normalize_tasks(args.tasks)
+  self.tasks = args.normalized and args.tasks or normalize_tasks(args.tasks)
   self.parent_chat = args.parent_chat
   self.callback = args.callback
   self.results = {}
@@ -234,22 +234,22 @@ local function get_agent_icon(agent_name)
   return ICONS[agent_name] or ICONS.default
 end
 
----Resolve the default subagent type at call time from
----`agents.default_task_subagent` config. Falls back to the first enabled
----task subagent (with a warning) when the configured name does not exist,
----so users who disable the built-in "explorer" don't get a fallback that
----points at a nonexistent agent.
----@return string
-local function resolve_default_subagent_type()
+---Resolve the default subagent type from a given allowed list (or all task subagents).
+---@param allowed_names? string[]
+---@return string|nil
+local function resolve_default_subagent_type(allowed_names)
   local registry = require("hive.agents.registry")
   local hive_config = require("hive.config")
   local preferred = (hive_config.get().agents and hive_config.get().agents.default_task_subagent) or "explorer"
-  local names = registry.get_task_subagent_names()
+  local names = allowed_names ~= nil and allowed_names or registry.get_task_subagent_names()
   if vim.tbl_contains(names, preferred) then return preferred end
   if #names > 0 then
-    log:warn("[Task] default_task_subagent '%s' not found; falling back to '%s'", preferred, names[1])
+    if allowed_names == nil then
+      log:warn("[Task] default_task_subagent '%s' not found; falling back to '%s'", preferred, names[1])
+    end
     return names[1]
   end
+  if allowed_names ~= nil then return nil end
   return preferred
 end
 
@@ -267,6 +267,66 @@ local function normalize_subagent_type(subagent_type)
   local default_type = resolve_default_subagent_type()
   log:warn("[Task] Invalid or missing subagent_type '%s'; defaulting to '%s'", tostring(subagent_type), default_type)
   return default_type
+end
+
+---Validate and normalize a batch of tasks against the parent chat's effective allowlist.
+---Performs atomic pre-flight checks so mixed parallel batches fail before spawning any child.
+---@param tasks table[]|nil
+---@param parent_chat table|nil
+---@return table[]|nil normalized_tasks
+---@return string|nil error_message
+local function validate_and_normalize_tasks(tasks, parent_chat)
+  if not tasks or #tasks == 0 then return nil, "No tasks provided to task tool" end
+
+  local chat_config = require("hive.agents.chat_config")
+  local parent_bufnr = parent_chat and parent_chat.bufnr or nil
+  local allowed, is_restricted = chat_config.get_allowed_subagents(parent_bufnr, "task")
+
+  if #allowed == 0 then
+    return nil, "No task subagents are allowed for this chat/agent."
+  end
+
+  local allowed_set = {}
+  for _, name in ipairs(allowed) do
+    allowed_set[name] = true
+  end
+
+  local normalized = {}
+  local rejected = {}
+  local default_type = resolve_default_subagent_type(allowed)
+
+  for i, task in ipairs(tasks) do
+    local raw_type = task and task.subagent_type
+    local trimmed = type(raw_type) == "string" and vim.trim(raw_type):lower() or ""
+
+    local chosen
+    if trimmed == "" then
+      chosen = default_type
+    elseif allowed_set[trimmed] then
+      chosen = trimmed
+    elseif is_restricted then
+      table.insert(rejected, trimmed)
+    else
+      log:warn("[Task] Invalid subagent_type '%s'; defaulting to '%s'", tostring(raw_type), default_type)
+      chosen = default_type
+    end
+
+    normalized[i] = vim.tbl_extend("force", {}, task or {}, {
+      subagent_type = chosen,
+    })
+  end
+
+  if #rejected > 0 then
+    local allowed_str = #allowed > 0 and table.concat(allowed, ", ") or "(none)"
+    return nil,
+      fmt(
+        "Subagent(s) not allowed for this chat/agent: %s. Allowed subagents: %s",
+        table.concat(rejected, ", "),
+        allowed_str
+      )
+  end
+
+  return normalized, nil
 end
 
 ---@param tasks table[]|nil
@@ -1501,18 +1561,21 @@ end
 ---@param callback function Called when all tasks complete
 ---@param async_delivery? boolean Release the orchestrator at dispatch and deliver the result when the parent is idle
 local function execute_tasks(args, parent_chat, callback, async_delivery)
-  local tasks = normalize_tasks(args.tasks)
+  local tasks, err = validate_and_normalize_tasks(args.tasks, parent_chat)
 
-  if not tasks or #tasks == 0 then
+  if not tasks then
     callback({
       status = "error",
-      data = "No tasks provided to task tool",
+      data = err or "No tasks provided to task tool",
     })
     return
   end
 
+  args.tasks = tasks
+
   local batch = TaskBatch.new({
     tasks = tasks,
+    normalized = true,
     parent_chat = parent_chat,
     callback = callback,
     async_delivery = async_delivery,
@@ -1526,13 +1589,16 @@ end
 -- ============================================================================
 
 ---Build the task tool description, embedding a live roster of available
----subagents (built-in plus markdown-defined) so the LLM knows what it can
----delegate to. Markdown agents are loaded before the agents module registers
----the task tool, so the roster already includes them at require time.
+---subagents (built-in plus markdown-defined) filtered to `allowed_names` when given.
+---@param allowed_names? string[]
 ---@return string
-local function build_task_description()
+local function build_task_description(allowed_names)
+  if allowed_names ~= nil and #allowed_names == 0 then
+    return "No task subagents are currently enabled for this chat/agent. Do not call this tool."
+  end
+
   local registry = require("hive.agents.registry")
-  local roster = registry.subagent_roster({ advisor = false, swarm = false, team = false })
+  local roster = registry.subagent_roster({ advisor = false, swarm = false, team = false }, allowed_names)
 
   local lines = {
     "Delegate one or more tasks to specialized subagents. Each subagent runs in its own context with focused tools and returns results when complete.",
@@ -1569,9 +1635,66 @@ local function build_task_description()
   return table.concat(lines, "\n")
 end
 
+---Build a fresh, independent JSON schema for the task tool.
+---When `allowed_names` is empty, omits `enum` (never emits invalid `enum = {}`).
+---@param allowed_names? string[]
+---@return table
+local function build_task_schema(allowed_names)
+  local registry = require("hive.agents.registry")
+  local names = allowed_names ~= nil and vim.deepcopy(allowed_names) or registry.get_task_subagent_names()
+
+  local subagent_prop = {
+    type = "string",
+    description = #names > 0
+        and "Which subagent to use - see the full roster in the tool description."
+      or "No task subagents are currently enabled for this chat/agent.",
+  }
+
+  if #names > 0 then
+    subagent_prop.enum = names
+    subagent_prop.default = resolve_default_subagent_type(names)
+  end
+
+  return {
+    type = "function",
+    ["function"] = {
+      name = "task",
+      description = build_task_description(allowed_names),
+      parameters = {
+        type = "object",
+        properties = {
+          tasks = {
+            type = "array",
+            description = "Array of tasks to execute. Single task for sequential, multiple for parallel execution.",
+            items = {
+              type = "object",
+              properties = {
+                subagent_type = subagent_prop,
+                description = {
+                  type = "string",
+                  description = "Brief description of what this task should accomplish (shown to user)",
+                },
+                prompt = {
+                  type = "string",
+                  description = "Detailed instructions for the subagent. Be specific about what to search for, analyze, or research.",
+                },
+              },
+              required = { "subagent_type", "description", "prompt" },
+              additionalProperties = false,
+            },
+          },
+        },
+        required = { "tasks" },
+        additionalProperties = false,
+      },
+    },
+  }
+end
+
 ---@class CodeCompanion.Tool.Task
 return {
   name = "task",
+  build_schema = build_task_schema,
   -- Test hook: resolve the configured default subagent type at call time.
   _resolve_default = resolve_default_subagent_type,
   -- Test hook: enumerate all active batches (no parent filter), sorted by
@@ -1601,8 +1724,6 @@ return {
         }
       end
 
-      args.tasks = normalize_tasks(args.tasks)
-
       log:debug("[Task] cmds called with %d task(s)", args.tasks and #args.tasks or 0)
 
       local hive_config = require("hive.config")
@@ -1613,45 +1734,7 @@ return {
       return nil
     end),
   },
-  schema = {
-    type = "function",
-    ["function"] = {
-      name = "task",
-      description = build_task_description(),
-      parameters = {
-        type = "object",
-        properties = {
-          tasks = {
-            type = "array",
-            description = "Array of tasks to execute. Single task for sequential, multiple for parallel execution.",
-            items = {
-              type = "object",
-              properties = {
-                subagent_type = {
-                  type = "string",
-                  description = "Which subagent to use - see the full roster in the tool description. Defaults to agents.default_task_subagent ('explorer') if omitted or invalid.",
-                  default = resolve_default_subagent_type(),
-                  enum = require("hive.agents.registry").get_task_subagent_names(),
-                },
-                description = {
-                  type = "string",
-                  description = "Brief description of what this task should accomplish (shown to user)",
-                },
-                prompt = {
-                  type = "string",
-                  description = "Detailed instructions for the subagent. Be specific about what to search for, analyze, or research.",
-                },
-              },
-              required = { "subagent_type", "description", "prompt" },
-              additionalProperties = false,
-            },
-          },
-        },
-        required = { "tasks" },
-        additionalProperties = false,
-      },
-    },
-  },
+  schema = build_task_schema(nil),
   handlers = {
     on_exit = compat.handler_on_exit(function(_self, _meta)
       log:trace("[Task Tool] on_exit handler executed")
