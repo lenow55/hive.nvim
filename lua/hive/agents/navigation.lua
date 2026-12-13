@@ -46,11 +46,13 @@ end
 local function build_winbar(bufnr)
   local hierarchy = require("hive.agents.hierarchy")
   local agents = require("hive.agents")
+  local ok_approval, approval = pcall(require, "hive.tools.subagent.approval")
+  local inherit_enabled = ok_approval and approval.is_enabled(bufnr) or false
 
   local session = hierarchy.get_session(bufnr)
   local agent_name = agents.active(bufnr)
 
-  if not session and not agent_name then return nil end
+  if not session and not agent_name and not inherit_enabled then return nil end
 
   local parts = {}
 
@@ -81,6 +83,16 @@ local function build_winbar(bufnr)
     if #children > 0 then table.insert(parts, fmt("%%#Comment#↓ %d subagents%%*", #children)) end
   elseif agent_name then
     table.insert(parts, fmt("Agent: %%#HiveAgentName#%s%%*", agent_name))
+  end
+
+  if inherit_enabled then
+    local mode = approval.get_mode(bufnr) or "ask"
+    local mode_hl = ({
+      ask = "DiagnosticInfo",
+      auto = "DiagnosticWarn",
+      yolo = "ErrorMsg",
+    })[mode] or "DiagnosticInfo"
+    table.insert(parts, fmt("%%#%s#⇄ %s%%*", mode_hl, mode))
   end
 
   if #parts == 0 then return nil end

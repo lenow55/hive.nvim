@@ -21,7 +21,7 @@ local function _default_keymaps(p)
     todo_viewer      = { modes = { n = p .. "T" }, desc               = "View task list" },
     todo_split       = { modes = { n = p .. "t" }, desc               = "Toggle split task list" },
     subagent_model   = { modes = { n = { "gm",     p .. "m" } }, desc = "Set subagent model" },
-    inherit_approval = { modes = { n = { "gts" } }, desc             = "Inherit approval mode to subagents" },
+    inherit_approval = { modes = { n = { "gts" } }, desc             = "Toggle approval mode inheritance for subagents" },
     hive_keymap_help = { modes = { n = p .. "?" }, desc               = "Hive keymap reference" },
     -- stylua: ignore end
   }
@@ -129,11 +129,12 @@ M.defaults = {
     -- reset it. 0 = disabled (no timer; a hung child must be stopped
     -- manually, which goes through the grace window).
     child_max_duration_ms = 0,
-    -- When true, each spawned task/consult child copies the approval mode
-    -- (ask/auto/yolo) active on the parent chat at spawn time. The child's
-    -- mode can still be changed manually afterwards (CC `gty` in the child
-    -- buffer); the `gts` keymap re-pushes the parent's mode to all children.
-    -- Default false = children keep the global CodeCompanion approval default.
+    -- Default initial state for per-chat approval-mode inheritance (`ask`/`auto`/`yolo`)
+    -- on new non-child chats. Toggleable per chat via `gts` (`inherit_approval`).
+    -- While enabled on a chat, newly spawned `task`/`consult` subagents inherit
+    -- the parent's effective mode and any parent mode change (`gty`/`gtx`/API)
+    -- live-syncs to running `task`/`consult` descendants.
+    -- Default false = inheritance is disabled per chat until toggled on with `gts`.
     approval_inherit = false,
     consult = { enabled = true },
     team = { enabled = true },

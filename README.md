@@ -196,15 +196,18 @@ All keymaps are configurable through `agents.keymap` in the config. The default 
 | `]T` | View task list (floating) |
 | `]t` | Toggle task list (split) |
 | `gm` / `]m` | Set subagent model |
-| `gts` | Push the current approval mode to all subagents of this chat |
+| `gts` | Toggle live approval mode inheritance for `task`/`consult` subagents |
 | `]?` | Keymap help |
 
 ## Approval mode inheritance
 
-CodeCompanion's tool approval mode (`ask` / `auto` / `yolo`) is per chat buffer — `gty` in a chat switches it manually. Hive adds two ways to share the parent's mode with its subagents (task + consult):
+CodeCompanion's tool approval mode (`ask` / `auto` / `yolo`) is per chat buffer — `gty` in a chat switches it manually. Hive lets you toggle live approval-mode inheritance per chat for `task` and `consult` subagents (default OFF):
 
-- `tools.approval_inherit = true` (default `false`): every freshly spawned subagent copies the approval mode active on the parent chat at spawn time.
-- `gts`: pushes the CURRENT mode of this chat buffer to all of its subagents. Push semantics: it overwrites any manual overrides the subagents have — afterwards you can re-override them manually (`gty` in the subagent's chat).
+- `gts` (`inherit_approval`): toggles approval inheritance ON/OFF for the current chat.
+  - Turning **ON** immediately syncs existing `task`/`consult` subagents to the parent's current mode and shows a `⇄ <mode>` badge in the chat winbar.
+  - While **ON**, newly spawned `task`/`consult` subagents automatically inherit the parent's mode, and changing the parent's mode (`gty`, `gtx`, or CC's approvals API) live-syncs to all running `task`/`consult` subagents (last-write-wins over manual child overrides).
+  - Turning **OFF** leaves existing subagents' current modes unchanged and stops further spawn inheritance and live-sync.
+- `tools.approval_inherit = false` (default `false`): sets the initial toggle state for new non-child chats (can still be overridden per chat via `gts`).
 
 ## Configuration
 
@@ -232,7 +235,7 @@ Full default configuration:
       todo_viewer = { modes = { n = "]T" }, desc = "View task list" },
       todo_split = { modes = { n = "]t" }, desc = "Toggle split task list" },
       subagent_model = { modes = { n = { "gm", "]m" } }, desc = "Set subagent model" },
-      inherit_approval = { modes = { n = { "gts" } }, desc = "Inherit approval mode to subagents" },
+      inherit_approval = { modes = { n = { "gts" } }, desc = "Toggle approval mode inheritance for subagents" },
       hive_keymap_help = { modes = { n = "]?" }, desc = "Hive keymap reference" },
     },
     small_model = nil,

@@ -18,7 +18,10 @@ local T = new_set({
         vim.opt.rtp:prepend(".")
 
         package.loaded["codecompanion.config"] = {
-          interactions = { chat = { tools = { opts = { approval_mode = "ask" } } } },
+          interactions = {
+            chat = { tools = { opts = { approval_mode = "ask" } } },
+            shared = { editor_context = { opts = {} } },
+          },
           constants = { USER_ROLE = "user", SYSTEM_ROLE = "system" },
         }
 
@@ -692,6 +695,97 @@ T["approval_inherit"]["CodeCompanionChatClosed clears approval override and prev
   expect.equality(res.override_after_close, nil)
   expect.equality(res.child_before_close, "yolo")
   expect.equality(res.child_after_close_reset, "yolo")
+end
+
+-- Case 16: winbar indicator on agent chat ---------------------------------
+T["approval_inherit"]["winbar shows mode-highlighted badge on agent chat when enabled and updates live"] = function()
+  local res = child.lua([[
+    package.loaded["codecompanion.config"].interactions.chat.keymaps = {}
+    local agents = require("hive.agents")
+    local hierarchy = require("hive.agents.hierarchy")
+    local navigation = require("hive.agents.navigation")
+    local approvals = require("codecompanion.interactions.chat.tools.approvals")
+
+    agents._setup_approval_keymap()
+    local entry = package.loaded["codecompanion.config"].interactions.chat.keymaps["inherit_approval"]
+
+    local buf = vim.api.nvim_create_buf(false, true)
+    local win = vim.api.nvim_get_current_win()
+    vim.api.nvim_win_set_buf(win, buf)
+    hierarchy.create_session({ bufnr = buf, agent_name = "build", agent_type = "agent" })
+    navigation.setup_winbar(buf, true)
+    vim.wait(50, function() return vim.wo[win].winbar ~= "" end)
+    local wb_off = vim.wo[win].winbar
+
+    local orig_notify = vim.notify
+    vim.notify = function() end
+
+    -- Toggle ON in auto mode
+    approvals:set_mode(buf, { mode = "auto" })
+    entry.callback({ bufnr = buf })
+    vim.wait(50, function() return vim.wo[win].winbar:find("⇄ auto", 1, true) ~= nil end)
+    local wb_auto = vim.wo[win].winbar
+
+    -- Live mode change to yolo
+    approvals:set_mode(buf, { mode = "yolo" })
+    vim.wait(50, function() return vim.wo[win].winbar:find("⇄ yolo", 1, true) ~= nil end)
+    local wb_yolo = vim.wo[win].winbar
+
+    -- Toggle OFF: badge disappears, Agent: build stays
+    entry.callback({ bufnr = buf })
+    vim.wait(50, function() return vim.wo[win].winbar:find("⇄", 1, true) == nil end)
+    local wb_after_off = vim.wo[win].winbar
+
+    vim.notify = orig_notify
+
+    return {
+      wb_off = wb_off,
+      wb_auto = wb_auto,
+      wb_yolo = wb_yolo,
+      wb_after_off = wb_after_off,
+    }
+  ]])
+
+  expect.equality(res.wb_off:find("⇄", 1, true), nil)
+  expect.equality(res.wb_auto:find("%#DiagnosticWarn#⇄ auto%*", 1, true) ~= nil, true)
+  expect.equality(res.wb_yolo:find("%#ErrorMsg#⇄ yolo%*", 1, true) ~= nil, true)
+  expect.equality(res.wb_after_off:find("⇄", 1, true), nil)
+  expect.equality(res.wb_after_off:find("build", 1, true) ~= nil, true)
+end
+
+-- Case 17: winbar indicator on plain CC chat without Hive agent -----------
+T["approval_inherit"]["winbar renders badge on plain chat without Hive agent and clears on toggle OFF"] = function()
+  local res = child.lua([[
+    package.loaded["codecompanion.config"].interactions.chat.keymaps = {}
+    local agents = require("hive.agents")
+    agents._setup_approval_keymap()
+    local entry = package.loaded["codecompanion.config"].interactions.chat.keymaps["inherit_approval"]
+
+    local buf = vim.api.nvim_create_buf(false, true)
+    local win = vim.api.nvim_get_current_win()
+    vim.api.nvim_win_set_buf(win, buf)
+
+    local orig_notify = vim.notify
+    vim.notify = function() end
+
+    entry.callback({ bufnr = buf })
+    vim.wait(50, function() return vim.wo[win].winbar ~= "" end)
+    local wb_on = vim.wo[win].winbar
+
+    entry.callback({ bufnr = buf })
+    vim.wait(50, function() return vim.wo[win].winbar == "" end)
+    local wb_off = vim.wo[win].winbar
+
+    vim.notify = orig_notify
+
+    return {
+      wb_on = wb_on,
+      wb_off = wb_off,
+    }
+  ]])
+
+  expect.equality(res.wb_on:find("%#DiagnosticInfo#⇄ ask%*", 1, true) ~= nil, true)
+  expect.equality(res.wb_off, "")
 end
 
 return T
