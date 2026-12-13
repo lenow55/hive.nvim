@@ -587,4 +587,111 @@ T["approval_inherit"]["approval.setup() is idempotent and does not double-wrap s
   expect.equality(res.child_mode, "yolo")
 end
 
+-- Case 14: inherit_approval keymap toggles ON -> OFF -> ON ----------------
+T["approval_inherit"]["inherit_approval keymap (gts) registers with index 53 and toggles ON -> OFF -> ON with notifications"] = function()
+  local pair = make_pair()
+
+  local res = child.lua(string.format([[
+    package.loaded["codecompanion.config"].interactions.chat.keymaps = {}
+    local agents = require("hive.agents")
+    local approvals = require("codecompanion.interactions.chat.tools.approvals")
+    local approval = require("hive.tools.subagent.approval")
+
+    agents._setup_approval_keymap()
+    local entry = package.loaded["codecompanion.config"].interactions.chat.keymaps["inherit_approval"]
+    assert(entry, "inherit_approval keymap must be registered")
+
+    local has_gts = false
+    for _, k in ipairs(entry.modes.n) do
+      if k == "gts" then has_gts = true end
+    end
+
+    approvals:set_mode(%d, { mode = "auto" })
+
+    local notify_log = {}
+    local orig_notify = vim.notify
+    vim.notify = function(msg, _level) table.insert(notify_log, msg) end
+
+    -- 1. Toggle ON with 1 existing child
+    entry.callback({ bufnr = %d })
+    local enabled1 = approval.is_enabled(%d)
+    local child_after_on = approvals:get_mode(%d)
+
+    -- 2. Toggle OFF: child keeps auto
+    entry.callback({ bufnr = %d })
+    local enabled2 = approval.is_enabled(%d)
+    local child_after_off = approvals:get_mode(%d)
+
+    -- 3. Toggle ON on a solo buffer with 0 children
+    local solo = vim.api.nvim_create_buf(false, true)
+    approvals:set_mode(solo, { mode = "auto" })
+    entry.callback({ bufnr = solo })
+    local enabled3 = approval.is_enabled(solo)
+
+    vim.notify = orig_notify
+
+    return {
+      has_gts = has_gts,
+      index = entry.index,
+      description = entry.description,
+      enabled1 = enabled1,
+      child_after_on = child_after_on,
+      enabled2 = enabled2,
+      child_after_off = child_after_off,
+      enabled3 = enabled3,
+      n1 = notify_log[1],
+      n2 = notify_log[2],
+      n3 = notify_log[3],
+    }
+  ]], pair.parent, pair.parent, pair.parent, pair.child, pair.parent, pair.parent, pair.child))
+
+  expect.equality(res.has_gts, true)
+  expect.equality(res.index, 53)
+  expect.equality(res.description, "[Agent] Toggle approval mode inheritance for subagents")
+  expect.equality(res.enabled1, true)
+  expect.equality(res.child_after_on, "auto")
+  expect.equality(res.enabled2, false)
+  expect.equality(res.child_after_off, "auto")
+  expect.equality(res.enabled3, true)
+  expect.equality(res.n1, "Hive: approval inheritance ON (mode: auto, synced 1 subagent(s))")
+  expect.equality(res.n2, "Hive: approval inheritance OFF")
+  expect.equality(res.n3, "Hive: approval inheritance ON (mode: auto)")
+end
+
+-- Case 15: CodeCompanionChatClosed clears state before CC reset -----------
+T["approval_inherit"]["CodeCompanionChatClosed clears approval override and prevents reset from pushing to children"] = function()
+  local pair = make_pair()
+
+  local res = child.lua(string.format([[
+    require("hive.config").setup({ tools = { approval_inherit = true } })
+    local agents = require("hive.agents")
+    local approvals = require("codecompanion.interactions.chat.tools.approvals")
+    local approval = require("hive.tools.subagent.approval")
+
+    approval.setup()
+    agents._setup_chat_events()
+
+    approvals:set_mode(%d, { mode = "yolo" })
+    approval.enable(%d)
+    local child_before_close = approvals:get_mode(%d)
+
+    -- Simulate CC Chat:close() sequence: CodeCompanionChatClosed fires BEFORE approvals:reset
+    vim.api.nvim_exec_autocmds("User", {
+      pattern = "CodeCompanionChatClosed",
+      data = { bufnr = %d },
+    })
+    approvals:reset(%d)
+
+    return {
+      override_after_close = approval._overrides[%d],
+      child_before_close = child_before_close,
+      child_after_close_reset = approvals:get_mode(%d),
+    }
+  ]], pair.parent, pair.parent, pair.child, pair.parent, pair.parent, pair.parent, pair.child))
+
+  expect.equality(res.override_after_close, nil)
+  expect.equality(res.child_before_close, "yolo")
+  expect.equality(res.child_after_close_reset, "yolo")
+end
+
 return T

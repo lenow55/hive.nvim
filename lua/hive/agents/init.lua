@@ -77,6 +77,7 @@ function M.setup(config)
 
   M._register_agent_groups()
   M._setup_keymap()
+  require("hive.tools.subagent.approval").setup()
   M._setup_approval_keymap()
   M._setup_navigation()
   M._setup_chat_events()
@@ -181,6 +182,9 @@ function M._setup_chat_events()
         local ok_plan, plan = pcall(require, "hive.plan")
         if ok_plan and plan then plan.clear(bufnr) end
 
+        local ok_approval, approval = pcall(require, "hive.tools.subagent.approval")
+        if ok_approval and approval then approval.clear(bufnr) end
+
         M._chat_agents[bufnr] = nil
         hierarchy.remove(bufnr)
 
@@ -270,16 +274,29 @@ function M._setup_approval_keymap()
   if modes then
     chat_keymaps["inherit_approval"] = {
       modes = modes,
-      index = 52,
-      description = "[Agent] Inherit approval mode to subagents",
+      index = 53,
+      description = "[Agent] Toggle approval mode inheritance for subagents",
       callback = function(chat)
         local approval = require("hive.tools.subagent.approval")
-        local mode = approval.get_mode(chat.bufnr)
-        local count = approval.push_to_children(chat.bufnr)
-        if count == 0 then
-          notify("Hive: no subagents to inherit the approval mode from", vim.log.levels.INFO)
+        local enabled, mode, count = approval.toggle(chat.bufnr)
+
+        local ok_nav, navigation = pcall(require, "hive.agents.navigation")
+        if ok_nav and navigation then
+          if enabled then
+            navigation.setup_winbar(chat.bufnr)
+          else
+            navigation.refresh_winbar(chat.bufnr)
+          end
+        end
+
+        if enabled then
+          if count > 0 then
+            notify(fmt("Hive: approval inheritance ON (mode: %s, synced %d subagent(s))", mode or "ask", count), vim.log.levels.INFO)
+          else
+            notify(fmt("Hive: approval inheritance ON (mode: %s)", mode or "ask"), vim.log.levels.INFO)
+          end
         else
-          notify(fmt("Hive: approval mode '%s' inherited by %d subagent(s)", mode, count), vim.log.levels.INFO)
+          notify("Hive: approval inheritance OFF", vim.log.levels.INFO)
         end
       end,
     }
