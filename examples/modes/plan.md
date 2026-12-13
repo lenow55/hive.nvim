@@ -35,7 +35,7 @@ You do NOT have access to file modification tools in this mode:
 - No insert_edit_into_file
 - No create_file
 - No delete_file
-- No cmd_runner
+- No run_command
 
 Focus entirely on understanding and planning.
 

@@ -13,7 +13,7 @@ Agents are defined in the Hive config under `agents.definitions`:
       my_agent = {
         description = "My custom agent",
         system_prompt = "You are a specialized agent for ...",
-        tools = { "cmd_runner", "get_diagnostics", "task" },
+        tools = { "run_command", "get_diagnostics", "task" },
         model = "big", -- or "small"
       },
     },
@@ -45,7 +45,7 @@ return {
   system_prompt = [[
     You are a specialized agent for ...
   ]],
-  tools = { "cmd_runner", "get_diagnostics" },
+  tools = { "run_command", "get_diagnostics" },
 }
 ```
 
@@ -57,11 +57,11 @@ Available tools to assign:
 
 | Tool | Description |
 |------|-------------|
-| `cmd_runner` | Run shell commands |
-| `get_diagnostics` | LSP diagnostics |
+| `run_command` | Run shell commands (CodeCompanion built-in) |
+| `get_diagnostics` | LSP diagnostics (CodeCompanion built-in) |
 | `task` | Delegate to subagents |
 | `consult` | Expert advisor consultation |
-| `ask_user` | Interactive user forms |
+| `ask_questions` | Ask the user clarifying questions (CodeCompanion built-in) |
 | `todowrite` | Create/update task lists |
 | `todoread` | Read task lists |
 | `list_directory` | Directory listing |

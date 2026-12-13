@@ -18,7 +18,6 @@ local HIVE_KEYMAP_NAMES = {
   "list_subagents",
   "todo_viewer",
   "todo_split",
-  "toggle_ask_user",
   "subagent_model",
   "inherit_approval",
   "hive_keymap_help",

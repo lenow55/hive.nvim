@@ -5,20 +5,11 @@ local M = {}
 
 ---@type table<string, table|fun():table>
 M.tools = {
-  get_diagnostics = function()
-    return (require("hive.tools.get_diagnostics"))
-  end,
   task = function()
     return (require("hive.tools.task"))
   end,
-  ask_user = function()
-    return (require("hive.tools.ask_user"))
-  end,
   list_directory = function()
     return (require("hive.tools.list_directory"))
-  end,
-  grep_search = function()
-    return (require("hive.tools.grep_search"))
   end,
   todowrite = function()
     local todo = require("hive.tools.todo")
@@ -49,9 +40,6 @@ M.tools = {
   exit_plan_mode = function()
     local plan = require("hive.tools.plan")
     return plan.get("exit_plan_mode")
-  end,
-  cmd_runner = function()
-    return (require("hive.tools.cmd_runner"))
   end,
   swarm = function()
     local manager = require("hive.swarm.tools.manager")

@@ -8,7 +8,7 @@ Author: bassamsdata | github.com/bassamsdata/hive.nvim
 
 -- CodeCompanion Extension: hive
 -- Entry point for hive integration with CodeCompanion's extension system
--- Provides: spinner, tools (get_diagnostics, task), and agents
+-- Provides: spinner, tools, and agents
 
 local M = {}
 

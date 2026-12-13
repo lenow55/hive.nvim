@@ -1,23 +1,8 @@
 # Tools
 
-Hive extends CodeCompanion with additional tools that agents can use during conversations.
+Hive extends CodeCompanion with additional tools that agents can use during conversations alongside CodeCompanion's built-in tools (`run_command`, `get_diagnostics`, `grep_search`, `ask_questions`, etc.).
 
 ## Available Tools
-
-### cmd_runner
-
-Run shell commands on the user's system. Output is shared with the user before being returned to the agent.
-
-```
-Agent: Let me check the test output
-→ runs: make test
-→ shows output to user
-→ agent sees results
-```
-
-### get_diagnostics
-
-Retrieve LSP diagnostics (errors, warnings, hints) from any file. Agents use this after edits to verify no issues were introduced.
 
 ### task
 
@@ -36,18 +21,6 @@ task({
 ### consult
 
 Get expert advice from specialist advisors (sage, reviewer, security, performance). Unlike task delegation, consult is for getting opinions, not completing work.
-
-### ask_user
-
-Present interactive forms to the user for clarification. Supports text input, single choice, and multi-choice questions.
-
-| Key | Action |
-|-----|--------|
-| `<Tab>` / `<S-Tab>` | Next / previous question |
-| `j` / `k` | Navigate choices |
-| `<CR>` / `<Space>` | Select |
-| `S` / `<C-s>` | Submit |
-| `q` | Cancel |
 
 ### todowrite / todoread
 

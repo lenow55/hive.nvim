@@ -36,7 +36,7 @@ Code analysis and diagnostics. Use for finding issues, checking errors, or analy
 
 Multi-step research that may need command execution. The most capable subagent type.
 
-**Tools:** `read_file`, `grep_search`, `cmd_runner`, `file_search`, `list_directory`
+**Tools:** `read_file`, `grep_search`, `run_command`, `file_search`, `list_directory`
 
 ## Parallel Execution
 

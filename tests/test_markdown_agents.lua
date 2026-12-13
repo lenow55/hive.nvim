@@ -118,9 +118,7 @@ local T = new_set({
           get_todowrite = function() return tool("Write todos") end,
           get_todoread = function() return tool("Read todos") end,
         }
-        package.loaded["hive.tools.ask_user"] = tool("Ask user tool")
         package.loaded["hive.tools.list_directory"] = tool("List directory tool")
-        package.loaded["hive.tools.cmd_runner"] = tool("Command runner tool")
         package.loaded["hive.tools.consult"] = tool("Consult tool")
         package.loaded["hive.tools.subagent.model_picker"] = { setup = function() end }
         package.loaded["hive.confirm"] = function(opts)

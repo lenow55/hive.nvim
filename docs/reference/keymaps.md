@@ -29,7 +29,6 @@ All keymaps are configurable through `agents.keymap` in the [config](/reference/
 |--------|------|-------------|
 | `]T` | `todo_viewer` | View task list (floating window) |
 | `]t` | `todo_split` | Toggle task list (split) |
-| `gH` / `]q` | `toggle_ask_user` | Toggle ask_user form |
 | `gm` / `]m` | `subagent_model` | Set subagent model (small/big) |
 
 ### Debug
@@ -50,19 +49,6 @@ These are active in the agent manager sidebar (`gA`):
 | `f` | Toggle fold |
 | `R` | Refresh |
 | `q` | Close sidebar |
-
-## Ask User Form Keymaps
-
-These are active when an ask_user form is open:
-
-| Key | Action |
-|-----|--------|
-| `<Tab>` / `<S-Tab>` | Next / previous question |
-| `j` / `k` or `<Down>` / `<Up>` | Navigate choices |
-| `<CR>` / `<Space>` | Select choice |
-| `S` / `<C-s>` | Submit form |
-| `H` | Hide form |
-| `q` | Cancel |
 
 ## Todo Viewer Keymaps
 

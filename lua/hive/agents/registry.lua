@@ -16,7 +16,7 @@ local M = {}
 ---@class Hive.AgentPermissions
 ---@field can_spawn_subagents boolean Can use task tool to spawn children
 ---@field can_edit_files boolean Can use file modification tools
----@field can_run_commands boolean Can use shell command tools (run_command / cmd_runner)
+---@field can_run_commands boolean Can use shell command tools (run_command)
 
 ---@class Hive.AgentOpts
 ---@field include_default_system_prompt? boolean
@@ -61,7 +61,7 @@ M.agents = {
       "read_plan_file",
       "write_plan_file",
       "exit_plan_mode",
-      "ask_user",
+      "ask_questions",
       "fetch_webpage",
       "web_search",
       "todowrite",
@@ -99,7 +99,7 @@ M.agents = {
       "exit_plan_mode",
       "task",
       "consult",
-      "ask_user",
+      "ask_questions",
       "list_directory",
       "fetch_webpage",
       "web_search",

@@ -43,7 +43,6 @@ Hive is configured through CodeCompanion's extension system:
       list_subagents = { modes = { n = { "]S", "]l" } }, desc = "List subagents" },
       todo_viewer = { modes = { n = "]T" }, desc = "View task list" },
       todo_split = { modes = { n = "]t" }, desc = "Toggle split task list" },
-      toggle_ask_user = { modes = { n = { "gH", "]q" } }, desc = "Toggle ask_user form" },
       subagent_model = { modes = { n = { "gm", "]m" } }, desc = "Set subagent model" },
       hive_keymap_help = { modes = { n = "]?" }, desc = "Hive keymap reference" },
     },
@@ -53,13 +52,9 @@ Hive is configured through CodeCompanion's extension system:
   },
 
   tools = {
-    cmd_runner = { enabled = true },
-    get_diagnostics = { enabled = true },
     task = { enabled = true },
     consult = { enabled = true },
-    ask_user = { enabled = true },
     list_directory = { enabled = true },
-    grep_search = { enabled = true },
     todowrite = { enabled = true },
     todoread = { enabled = true },
     swarm = { enabled = true },
