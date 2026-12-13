@@ -185,6 +185,9 @@ function M._setup_chat_events()
         local ok_approval, approval = pcall(require, "hive.tools.subagent.approval")
         if ok_approval and approval then approval.on_chat_closed(bufnr) end
 
+        local ok_chat_cfg, chat_config = pcall(require, "hive.agents.chat_config")
+        if ok_chat_cfg and chat_config then chat_config.clear(bufnr) end
+
         M._chat_agents[bufnr] = nil
         hierarchy.remove(bufnr)
 
