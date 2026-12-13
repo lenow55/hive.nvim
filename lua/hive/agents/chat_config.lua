@@ -222,7 +222,7 @@ function M.get_model_override(bufnr, agent_name)
     if cfg and cfg.model_overrides and cfg.model_overrides[agent_name] ~= nil then
       return cfg.model_overrides[agent_name]
     end
-    cur = ok_h and hierarchy.get_parent(cur) or nil
+    cur = (ok_h and type(hierarchy.get_parent) == "function") and hierarchy.get_parent(cur) or nil
   end
 
   return nil
@@ -279,7 +279,7 @@ function M.get_allowed_subagents(bufnr, kind)
           if not cfg.allowed_agents[name] then allowed_set[name] = nil end
         end
       end
-      cur = ok_h and hierarchy.get_parent(cur) or nil
+      cur = (ok_h and type(hierarchy.get_parent) == "function") and hierarchy.get_parent(cur) or nil
     end
   end
 

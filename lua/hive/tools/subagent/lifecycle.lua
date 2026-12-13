@@ -29,7 +29,21 @@ function M.get_adapter_params(args)
   local model_type = args.model_type or "small"
   local models = require("hive.tools.subagent.models")
 
-  local resolved = models.resolve_agent_model(args.agent_name, parent_chat, model_type)
+  local resolved
+  if type(models.resolve_agent_model) == "function" then
+    resolved = models.resolve_agent_model(args.agent_name, parent_chat, model_type)
+  else
+    -- Compatibility fallback when a caller/test mocks hive.tools.subagent.models minimally
+    local legacy = type(models.get_model) == "function" and models.get_model(model_type) or nil
+    if legacy then
+      resolved = { adapter = legacy.adapter, model = legacy.model, source = "legacy" }
+    elseif parent_chat and parent_chat.adapter and parent_chat.adapter.name then
+      local pa = parent_chat.adapter
+      local pm = pa.schema and pa.schema.model and pa.schema.model.default
+      if type(pm) == "function" then pm = pm(pa) end
+      resolved = { adapter = pa.name, model = pm, source = "parent" }
+    end
+  end
   if not resolved or not resolved.adapter then return nil end
 
   log:debug(
@@ -124,7 +138,9 @@ function M.create_child_chat(args)
 
   if child_chat and reasoning_effort then
     local models = require("hive.tools.subagent.models")
-    models.apply_reasoning_effort(child_chat, reasoning_effort)
+    if type(models.apply_reasoning_effort) == "function" then
+      models.apply_reasoning_effort(child_chat, reasoning_effort)
+    end
   end
 
   if child_chat then
