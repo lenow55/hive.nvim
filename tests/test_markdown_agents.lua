@@ -21,6 +21,15 @@ local T = new_set({
         local function coerce(s)
           s = tostring(s):gsub("^%s+", ""):gsub("%s+$", "")
           if s == "[]" then return {} end
+          if s:sub(1, 1) == "[" and s:sub(-1) == "]" then
+            local inner = s:sub(2, -2)
+            local items = {}
+            for part in vim.gsplit(inner, ",", { plain = true }) do
+              local item = coerce(part)
+              if item ~= nil then table.insert(items, item) end
+            end
+            return items
+          end
           if (s:sub(1, 1) == '"' and s:sub(-1) == '"') or (s:sub(1, 1) == "'" and s:sub(-1) == "'") then
             return s:sub(2, -2)
           end
@@ -570,6 +579,197 @@ T["markdown"]["registry.subagent_roster filters by allowed_names when provided"]
   expect.equality(facts.has_analyzer, false)
   expect.equality(facts.has_md_explorer, false)
   expect.equality(facts.empty_roster, "")
+end
+
+T["markdown"]["frontmatter parses is_team, is_builder, skills (preserving case), and team_presets"] = function()
+  local facts = child.lua([[
+    local md_team = table.concat({
+      "---",
+      "name: db_implementer",
+      "type: subagent",
+      "is_team: true",
+      "description: Database teammate",
+      "skills: [tdd, \"My-Skill\", \" postgres \"]",
+      "tools:",
+      "  - read_file",
+      "---",
+      "",
+      "You are a database teammate.",
+    }, "\n")
+
+    local md_builder = table.concat({
+      "---",
+      "name: custom_builder",
+      "type: subagent",
+      "is_builder: true",
+      "description: Custom builder",
+      "skills:",
+      "  - \" Code-Review \"",
+      "team_presets: [\" Implementer \", \"Tester\"]",
+      "tools:",
+      "  - read_file",
+      "---",
+      "",
+      "You are a custom builder.",
+    }, "\n")
+
+    local dir = vim.fn.tempname() .. "_hive_parse_only"
+    pcall(vim.fn.delete, dir, "rf")
+    _G.write_md(dir, "db_implementer.md", md_team)
+    _G.write_md(dir, "custom_builder.md", md_builder)
+
+    local markdown = require("hive.agents.markdown")
+    local parsed_team = markdown.parse_file(vim.fs.joinpath(dir, "db_implementer.md"))
+    local parsed_builder = markdown.parse_file(vim.fs.joinpath(dir, "custom_builder.md"))
+
+    local h = _G.setup_with({ db_implementer = md_team, custom_builder = md_builder })
+    local reg_team = h.registry.get("db_implementer")
+    local reg_builder = h.registry.get("custom_builder")
+
+    return {
+      parsed_team_is_team = parsed_team and parsed_team.is_team,
+      parsed_team_is_builder = parsed_team and parsed_team.is_builder,
+      parsed_team_skills = parsed_team and parsed_team.skills,
+      parsed_team_presets = parsed_team and parsed_team.team_presets,
+      parsed_builder_is_team = parsed_builder and parsed_builder.is_team,
+      parsed_builder_is_builder = parsed_builder and parsed_builder.is_builder,
+      parsed_builder_skills = parsed_builder and parsed_builder.skills,
+      parsed_builder_presets = parsed_builder and parsed_builder.team_presets,
+      reg_team_is_team = reg_team and reg_team.is_team,
+      reg_team_skills = reg_team and reg_team.skills,
+      reg_builder_is_builder = reg_builder and reg_builder.is_builder,
+      reg_builder_skills = reg_builder and reg_builder.skills,
+      reg_builder_presets = reg_builder and reg_builder.team_presets,
+    }
+  ]])
+
+  expect.equality(facts.parsed_team_is_team, true)
+  expect.equality(facts.parsed_team_is_builder, false)
+  expect.equality(facts.parsed_team_skills, { "tdd", "My-Skill", "postgres" })
+  expect.equality(facts.parsed_team_presets, nil)
+  expect.equality(facts.parsed_builder_is_team, false)
+  expect.equality(facts.parsed_builder_is_builder, true)
+  expect.equality(facts.parsed_builder_skills, { "Code-Review" })
+  expect.equality(facts.parsed_builder_presets, { "implementer", "tester" })
+  expect.equality(facts.reg_team_is_team, true)
+  expect.equality(facts.reg_team_skills, { "tdd", "My-Skill", "postgres" })
+  expect.equality(facts.reg_builder_is_builder, true)
+  expect.equality(facts.reg_builder_skills, { "Code-Review" })
+  expect.equality(facts.reg_builder_presets, { "implementer", "tester" })
+end
+
+T["markdown"]["frontmatter distinguishes empty team_presets [] from bare or omitted team_presets"] = function()
+  local facts = child.lua([[
+    local md_empty = table.concat({
+      "---",
+      "name: no_teams",
+      "type: agent",
+      "description: Primary with no team presets",
+      "team_presets: []",
+      "---",
+      "",
+      "No teams.",
+    }, "\n")
+
+    local md_bare = table.concat({
+      "---",
+      "name: bare_teams",
+      "type: agent",
+      "description: Bare team_presets key with no value",
+      "team_presets:",
+      "---",
+      "",
+      "Bare teams.",
+    }, "\n")
+
+    local orig_decode = package.loaded["codecompanion.utils.yaml"].decode
+    package.loaded["codecompanion.utils.yaml"].decode = function(src)
+      local res = orig_decode(src)
+      if src:find("bare_teams", 1, true) then res.team_presets = {} end
+      return res
+    end
+
+    local h = _G.setup_with({ no_teams = md_empty, bare_teams = md_bare, explorer = _G.MD_EXPLORER })
+    local empty = h.agents.get("no_teams")
+    local bare = h.agents.get("bare_teams")
+    local omitted = h.agents.get("md_explorer")
+    return {
+      empty_is_table = type(empty.team_presets) == "table",
+      empty_len = empty.team_presets and #empty.team_presets or -1,
+      bare_is_nil = bare.team_presets == nil,
+      omitted_is_nil = omitted.team_presets == nil,
+    }
+  ]])
+
+  expect.equality(facts.empty_is_table, true)
+  expect.equality(facts.empty_len, 0)
+  expect.equality(facts.bare_is_nil, true)
+  expect.equality(facts.omitted_is_nil, true)
+end
+
+T["markdown"]["register_from_dir preserves is_team, is_builder, skills, and team_presets"] = function()
+  local facts = child.lua([[
+    local agents = require("hive.agents")
+    local registry = require("hive.agents.registry")
+    local markdown = require("hive.agents.markdown")
+
+    agents.setup({ load_default_agents = false, load_cwd_agents = false, keymap = {} })
+
+    local dir = vim.fn.tempname() .. "_hive_register_dir"
+    pcall(vim.fn.delete, dir, "rf")
+    _G.write_md(dir, "team_spec.md", table.concat({
+      "---",
+      "name: team_spec",
+      "type: subagent",
+      "is_team: true",
+      "description: Custom team specialist",
+      "skills: [tdd, postgres]",
+      "---",
+      "Spec prompt.",
+    }, "\n"))
+    _G.write_md(dir, "builder_spec.md", table.concat({
+      "---",
+      "name: builder_spec",
+      "type: subagent",
+      "is_builder: true",
+      "description: Custom builder specialist",
+      "team_presets: [implementer]",
+      "---",
+      "Builder prompt.",
+    }, "\n"))
+
+    local count = markdown.register_from_dir(dir)
+    local t = agents.get("team_spec")
+    local rt = registry.get("team_spec")
+    local b = agents.get("builder_spec")
+    local rb = registry.get("builder_spec")
+
+    return {
+      count = count,
+      t_is_team = t and t.is_team,
+      rt_is_team = rt and rt.is_team,
+      t_skills = t and t.skills,
+      rt_skills = rt and rt.skills,
+      b_is_builder = b and b.is_builder,
+      rb_is_builder = rb and rb.is_builder,
+      b_team_presets = b and b.team_presets,
+      rb_team_presets = rb and rb.team_presets,
+      in_team_names = vim.tbl_contains(registry.get_team_names(), "team_spec"),
+      in_builder_names = vim.tbl_contains(registry.get_builder_names(), "builder_spec"),
+    }
+  ]])
+
+  expect.equality(facts.count, 2)
+  expect.equality(facts.t_is_team, true)
+  expect.equality(facts.rt_is_team, true)
+  expect.equality(facts.t_skills, { "tdd", "postgres" })
+  expect.equality(facts.rt_skills, { "tdd", "postgres" })
+  expect.equality(facts.b_is_builder, true)
+  expect.equality(facts.rb_is_builder, true)
+  expect.equality(facts.b_team_presets, { "implementer" })
+  expect.equality(facts.rb_team_presets, { "implementer" })
+  expect.equality(facts.in_team_names, true)
+  expect.equality(facts.in_builder_names, true)
 end
 
 return T

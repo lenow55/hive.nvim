@@ -225,12 +225,19 @@ function M._setup_chat_events()
     end,
   })
 
+  local syncable_tools = {
+    task = true,
+    consult = true,
+    team = true,
+    build_agent = true,
+  }
+
   vim.api.nvim_create_autocmd("User", {
     pattern = "CodeCompanionChatToolAdded",
     callback = function(event)
       local data = event.data
       if not data or not data.bufnr then return end
-      if data.tool ~= "task" and data.tool ~= "consult" then return end
+      if not syncable_tools[data.tool] then return end
 
       local ok, codecompanion = pcall(require, "codecompanion")
       if not ok then return end
@@ -848,8 +855,22 @@ function M._apply_agent(chat, agent, agent_name, parent_chat)
   end
 end
 
----Synchronize per-chat `task` and `consult` tool schemas with the effective
----subagent allowlists (agent.subagents intersected with per-chat restrictions).
+---@param in_use table<string, boolean>
+---@param schemas table<string, table>
+---@param tool_name string
+---@param mod_name string
+---@param build_args_fn fun(): ...
+local function sync_single_tool_schema(in_use, schemas, tool_name, mod_name, build_args_fn)
+  if not in_use[tool_name] then return end
+  local ok, tool_mod = pcall(require, mod_name)
+  if ok and type(tool_mod) == "table" and type(tool_mod.build_schema) == "function" then
+    schemas["<tool>" .. tool_name .. "</tool>"] = tool_mod.build_schema(build_args_fn())
+  end
+end
+
+---Synchronize per-chat `task`, `consult`, `team`, and `build_agent` tool schemas
+---with the effective subagent/preset allowlists (`agent.subagents` / `agent.team_presets`
+---intersected with per-chat restrictions).
 ---Always assigns fresh deep-copied schemas so global templates and other chats
 ---are never mutated.
 ---@param chat table|nil
@@ -862,21 +883,26 @@ function M.sync_tool_schemas(chat)
   local ok_cfg, chat_config = pcall(require, "hive.agents.chat_config")
   if not ok_cfg or not chat_config then return end
 
-  if in_use.task then
-    local ok_task, task_tool = pcall(require, "hive.tools.task")
-    if ok_task and type(task_tool.build_schema) == "function" then
-      local allowed_task = chat_config.get_allowed_subagents(chat.bufnr, "task")
-      schemas["<tool>task</tool>"] = task_tool.build_schema(allowed_task)
-    end
-  end
+  sync_single_tool_schema(in_use, schemas, "task", "hive.tools.task", function()
+    local allowed = chat_config.get_allowed_subagents(chat.bufnr, "task")
+    return allowed
+  end)
 
-  if in_use.consult then
-    local ok_consult, consult_tool = pcall(require, "hive.tools.consult")
-    if ok_consult and type(consult_tool.build_schema) == "function" then
-      local allowed_consult = chat_config.get_allowed_subagents(chat.bufnr, "consult")
-      schemas["<tool>consult</tool>"] = consult_tool.build_schema(allowed_consult)
-    end
-  end
+  sync_single_tool_schema(in_use, schemas, "consult", "hive.tools.consult", function()
+    local allowed = chat_config.get_allowed_subagents(chat.bufnr, "consult")
+    return allowed
+  end)
+
+  sync_single_tool_schema(in_use, schemas, "team", "hive.tools.team", function()
+    local allowed = chat_config.get_allowed_subagents(chat.bufnr, "team")
+    return allowed
+  end)
+
+  sync_single_tool_schema(in_use, schemas, "build_agent", "hive.tools.build_agent", function()
+    local allowed_builder = chat_config.get_allowed_subagents(chat.bufnr, "builder")
+    local allowed_team = chat_config.get_allowed_subagents(chat.bufnr, "team")
+    return #allowed_builder > 0, allowed_team
+  end)
 end
 
 ---Add agent's tools to the chat using the pre-registered group
@@ -1220,7 +1246,7 @@ function M.build_subagent_roster_text()
   local registry = require("hive.agents.registry")
 
   local parts = { "AVAILABLE SUBAGENTS (delegate via the task tool):" }
-  local roster = registry.subagent_roster({ advisor = false, swarm = false, team = false })
+  local roster = registry.subagent_roster({ advisor = false, swarm = false, team = false, builder = false })
   if roster ~= "" then table.insert(parts, roster) end
 
   local advisor_lines = {}

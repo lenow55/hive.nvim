@@ -79,7 +79,7 @@ local function sync_chat(chat)
   end
 end
 
----Build picker items for all registered task subagents and consult advisors.
+---Build picker items for all registered task, consult, team, and builder agents.
 ---@param chat table CodeCompanion.Chat
 ---@return table[]
 function M._build_items(chat)
@@ -117,6 +117,8 @@ function M._build_items(chat)
 
   append_kind(registry.get_task_subagent_names(), "task")
   append_kind(registry.get_advisor_names(), "consult")
+  append_kind(registry.get_team_names(), "team")
+  append_kind(registry.get_builder_names(), "builder")
 
   return items
 end
@@ -134,7 +136,7 @@ function M._toggle_agents(chat, names)
   sync_chat(chat)
 end
 
----Switch all task and consult agents in this chat to the current chat's adapter/model/reasoning_effort.
+---Switch all configurable agents (task, consult, team, builder) in this chat to the current chat's adapter/model/reasoning_effort.
 ---@param chat table
 ---@return boolean applied
 function M._apply_chat_model_to_all(chat)
@@ -151,7 +153,7 @@ function M._apply_chat_model_to_all(chat)
   chat_config.set_all_models(chat.bufnr, spec)
   local label = spec.model and fmt("%s/%s", spec.adapter, spec.model) or spec.adapter
   if spec.reasoning_effort then label = fmt("%s [%s]", label, spec.reasoning_effort) end
-  notify(fmt("All task/consult agents → %s (this chat)", label), vim.log.levels.INFO)
+  notify(fmt("All subagents → %s (this chat)", label), vim.log.levels.INFO)
   return true
 end
 
@@ -329,6 +331,10 @@ local function build_preview_lines(item)
     table.insert(lines, "Allowed subagents: (unrestricted)")
   end
 
+  if type(agent.skills) == "table" and #agent.skills > 0 then
+    table.insert(lines, fmt("Skills:           %s", table.concat(agent.skills, ", ")))
+  end
+
   if type(agent.tools) == "table" then
     table.insert(lines, fmt("Tools:            %s", table.concat(agent.tools, ", ")))
   elseif type(agent.tools) == "string" then
@@ -386,7 +392,7 @@ local function open_snacks_picker(chat, snacks)
 
   local initial_items = M._build_items(chat)
   if #initial_items == 0 then
-    notify("No task or consult agents registered", vim.log.levels.WARN)
+    notify("No configurable agents registered", vim.log.levels.WARN)
     return
   end
 

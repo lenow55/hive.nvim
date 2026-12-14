@@ -80,7 +80,7 @@ local T = new_set({
 
 T["picker"] = new_set()
 
-T["picker"]["_build_items returns only task and consult agents sorted by kind and name"] = function()
+T["picker"]["_build_items returns task, consult, team, and builder agents sorted by kind and name"] = function()
   local facts = child.lua([[
     local picker = require("hive.tools.subagent.model_picker")
     local chat = _G.make_chat(51, "openai", "gpt-5")
@@ -88,18 +88,23 @@ T["picker"]["_build_items returns only task and consult agents sorted by kind an
 
     local names = {}
     local kinds = {}
+    local kind_seq = {}
+    local by_kind = { task = {}, consult = {}, team = {}, builder = {} }
     for _, item in ipairs(items) do
       table.insert(names, item.name)
       kinds[item.name] = item.kind
+      if kind_seq[#kind_seq] ~= item.kind then table.insert(kind_seq, item.kind) end
+      if by_kind[item.kind] then table.insert(by_kind[item.kind], item.name) end
     end
 
     return {
       names = names,
       kinds = kinds,
+      kind_seq = kind_seq,
+      by_kind = by_kind,
       has_build = vim.tbl_contains(names, "build"),
       has_plan = vim.tbl_contains(names, "plan"),
       has_swarm = vim.tbl_contains(names, "swarm_worker"),
-      has_team = vim.tbl_contains(names, "team_worker"),
       first_kind = items[1] and items[1].kind,
       last_kind = items[#items] and items[#items].kind,
       all_enabled = vim.iter(items):all(function(i) return i.enabled == true end),
@@ -109,12 +114,83 @@ T["picker"]["_build_items returns only task and consult agents sorted by kind an
   expect.equality(facts.has_build, false)
   expect.equality(facts.has_plan, false)
   expect.equality(facts.has_swarm, false)
-  expect.equality(facts.has_team, false)
+  expect.equality(facts.kind_seq, { "task", "consult", "team", "builder" })
   expect.equality(facts.first_kind, "task")
-  expect.equality(facts.last_kind, "consult")
+  expect.equality(facts.last_kind, "builder")
   expect.equality(facts.all_enabled, true)
   expect.equality(facts.kinds.explorer, "task")
   expect.equality(facts.kinds.sage, "consult")
+  expect.equality(facts.by_kind.team, { "implementer", "team_worker", "tester", "validator" })
+  expect.equality(facts.by_kind.builder, { "agent_builder" })
+end
+
+T["picker"]["preview includes Skills line when agent configures skills and omits it otherwise"] = function()
+  local facts = child.lua([[
+    local registry = require("hive.agents.registry")
+    local picker_mod = require("hive.tools.subagent.model_picker")
+
+    registry.register("skill_dev", {
+      type = "subagent",
+      name = "skill_dev",
+      is_team = true,
+      description = "Team dev with skills",
+      skills = { "tdd", "postgres" },
+      tools = { "read_file" },
+      permissions = { can_spawn_subagents = false, can_edit_files = true, can_run_commands = false },
+    })
+
+    local captured_opts = nil
+    package.loaded["snacks"] = {
+      picker = {
+        util = { align = function(s) return s end },
+        pick = function(opts)
+          captured_opts = opts
+          return {
+            selected = function() return {} end,
+            current = function() return nil end,
+            refresh = function() end,
+            close = function() end,
+          }
+        end,
+      },
+    }
+
+    local chat = _G.make_chat(56, "openai", "gpt-5")
+    picker_mod.callback(chat)
+
+    local items = picker_mod._build_items(chat)
+    local skill_item, plain_item
+    for _, it in ipairs(items) do
+      if it.name == "skill_dev" then skill_item = it end
+      if it.name == "explorer" then plain_item = it end
+    end
+
+    local function capture_preview(item)
+      local lines = nil
+      captured_opts.preview({
+        item = item,
+        preview = {
+          reset = function() end,
+          set_lines = function(_, l) lines = l end,
+          highlight = function() end,
+        },
+      })
+      return lines or {}
+    end
+
+    local skill_lines = table.concat(capture_preview(skill_item), "\n")
+    local plain_lines = table.concat(capture_preview(plain_item), "\n")
+
+    return {
+      has_skills_header = skill_lines:find("Skills:", 1, true) ~= nil,
+      has_skills_values = skill_lines:find("tdd, postgres", 1, true) ~= nil,
+      plain_has_skills = plain_lines:find("Skills:", 1, true) ~= nil,
+    }
+  ]])
+
+  expect.equality(facts.has_skills_header, true)
+  expect.equality(facts.has_skills_values, true)
+  expect.equality(facts.plain_has_skills, false)
 end
 
 T["picker"]["snacks.picker opens with focus=list, non-colliding keys, and live actions (toggle, p, x, r)"] = function()

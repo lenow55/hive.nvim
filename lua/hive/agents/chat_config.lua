@@ -1,5 +1,5 @@
 -- Per-chat agent configuration store for Hive.
--- Tracks per-chat allowed task/consult subagents and per-agent model overrides,
+-- Tracks per-chat allowed task/consult/team/builder agents and per-agent model overrides,
 -- inherited down the parent->child chat hierarchy and cleared on chat close.
 
 local M = {}
@@ -11,7 +11,7 @@ local M = {}
 ---@field inherit? boolean
 
 ---@class Hive.ChatAgentConfig
----@field allowed_agents? table<string, boolean> nil = all task/consult agents allowed
+---@field allowed_agents? table<string, boolean> nil = all configurable agents allowed
 ---@field model_overrides table<string, Hive.ModelSpec>
 
 ---@type table<number, Hive.ChatAgentConfig>
@@ -35,11 +35,19 @@ end
 local function all_configurable_agent_names()
   local registry = require("hive.agents.registry")
   local names = {}
-  for _, name in ipairs(registry.get_task_subagent_names()) do
-    table.insert(names, name)
-  end
-  for _, name in ipairs(registry.get_advisor_names()) do
-    table.insert(names, name)
+  local seen = {}
+  for _, list in ipairs({
+    registry.get_task_subagent_names(),
+    registry.get_advisor_names(),
+    registry.get_team_names(),
+    registry.get_builder_names(),
+  }) do
+    for _, name in ipairs(list) do
+      if not seen[name] then
+        seen[name] = true
+        table.insert(names, name)
+      end
+    end
   end
   return names
 end
@@ -237,18 +245,28 @@ function M.get_model_override(bufnr, agent_name)
   return nil
 end
 
----Resolve the effective allowed subagent names for a chat buffer and tool kind.
+---Resolve the effective allowed subagent/preset names for a chat buffer and tool kind.
 ---Intersects:
----  1. All registered subagents of `kind` ("task" or "consult")
----  2. Active agent's `subagents` field on `bufnr` (if defined)
+---  1. All registered subagents of `kind` ("task", "consult", "team", or "builder")
+---  2. Active agent's allowlist on `bufnr`: `subagents` for "task"/"consult",
+---     `team_presets` for "team", and none for "builder"
 ---  3. Chat-level `allowed_agents` restrictions on `bufnr` and its ancestors
 ---@param bufnr number|nil
----@param kind "task"|"consult"
+---@param kind "task"|"consult"|"team"|"builder"
 ---@return string[] allowed
 ---@return boolean is_restricted
 function M.get_allowed_subagents(bufnr, kind)
   local registry = require("hive.agents.registry")
-  local candidates = kind == "consult" and registry.get_advisor_names() or registry.get_task_subagent_names()
+  local candidates
+  if kind == "consult" then
+    candidates = registry.get_advisor_names()
+  elseif kind == "team" then
+    candidates = registry.get_team_names()
+  elseif kind == "builder" then
+    candidates = registry.get_builder_names()
+  else
+    candidates = registry.get_task_subagent_names()
+  end
 
   local allowed_set = {}
   for _, name in ipairs(candidates) do
@@ -257,17 +275,25 @@ function M.get_allowed_subagents(bufnr, kind)
 
   local is_restricted = false
 
-  -- 1. Active agent's `subagents` allowlist (if defined on this buffer's agent)
-  if bufnr then
+  -- 1. Active agent's allowlist (`subagents` for task/consult; `team_presets` for team; none for builder)
+  if bufnr and kind ~= "builder" then
     local ok_agents, agents = pcall(require, "hive.agents")
     local active_name = ok_agents and agents.active and agents.active(bufnr) or nil
     if active_name then
       local agent_def = (ok_agents and agents.get and agents.get(active_name)) or registry.get(active_name)
-      if agent_def and agent_def.subagents ~= nil then
-        is_restricted = true
-        local agent_allowed = to_name_set(agent_def.subagents)
-        for name in pairs(allowed_set) do
-          if not agent_allowed[norm_name(name)] then allowed_set[name] = nil end
+      if agent_def then
+        local agent_list
+        if kind == "team" then
+          agent_list = agent_def.team_presets
+        else
+          agent_list = agent_def.subagents
+        end
+        if agent_list ~= nil then
+          is_restricted = true
+          local agent_allowed = to_name_set(agent_list)
+          for name in pairs(allowed_set) do
+            if not agent_allowed[norm_name(name)] then allowed_set[name] = nil end
+          end
         end
       end
     end
@@ -300,7 +326,7 @@ function M.get_allowed_subagents(bufnr, kind)
   return result, is_restricted
 end
 
----Get enabled / total counts of configurable (task + consult) agents for UI display.
+---Get enabled / total counts of configurable (task + consult + team + builder) agents for UI display.
 ---@param bufnr number|nil
 ---@return number enabled
 ---@return number total

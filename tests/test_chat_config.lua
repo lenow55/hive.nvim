@@ -71,23 +71,33 @@ local T = new_set({
 
 T["chat_config"] = new_set()
 
-T["chat_config"]["defaults to all task and consult agents allowed"] = function()
+T["chat_config"]["defaults to all task, consult, team, and builder agents allowed"] = function()
   local facts = child.lua([[
     local chat_config = require("hive.agents.chat_config")
     local registry = require("hive.agents.registry")
     local expected_task = registry.get_task_subagent_names()
     local expected_consult = registry.get_advisor_names()
+    local expected_team = registry.get_team_names()
+    local expected_builder = registry.get_builder_names()
 
     local allowed_task, task_restricted = chat_config.get_allowed_subagents(101, "task")
+    local allowed_team, team_restricted = chat_config.get_allowed_subagents(101, "team")
+    local allowed_builder, builder_restricted = chat_config.get_allowed_subagents(101, "builder")
     local enabled, total, is_restricted = chat_config.get_restriction_counts(101)
     return {
       is_allowed = chat_config.is_agent_allowed(101, "explorer"),
       allowed_task = allowed_task,
       expected_task = expected_task,
       task_restricted = task_restricted,
+      allowed_team = allowed_team,
+      expected_team = expected_team,
+      team_restricted = team_restricted,
+      allowed_builder = allowed_builder,
+      expected_builder = expected_builder,
+      builder_restricted = builder_restricted,
       enabled = enabled,
       total = total,
-      expected_total = #expected_task + #expected_consult,
+      expected_total = #expected_task + #expected_consult + #expected_team + #expected_builder,
       is_restricted = is_restricted,
     }
   ]])
@@ -95,6 +105,10 @@ T["chat_config"]["defaults to all task and consult agents allowed"] = function()
   expect.equality(facts.is_allowed, true)
   expect.equality(facts.allowed_task, facts.expected_task)
   expect.equality(facts.task_restricted, false)
+  expect.equality(facts.allowed_team, { "implementer", "team_worker", "tester", "validator" })
+  expect.equality(facts.team_restricted, false)
+  expect.equality(facts.allowed_builder, { "agent_builder" })
+  expect.equality(facts.builder_restricted, false)
   expect.equality(facts.enabled, facts.expected_total)
   expect.equality(facts.total, facts.expected_total)
   expect.equality(facts.is_restricted, false)
@@ -137,6 +151,11 @@ T["chat_config"]["set_all_models materializes per-agent overrides so clearing on
       explorer = chat_config.get_model_override(103, "explorer"),
       analyzer = chat_config.get_model_override(103, "analyzer"),
       sage = chat_config.get_model_override(103, "sage"),
+      implementer = chat_config.get_model_override(103, "implementer"),
+      tester = chat_config.get_model_override(103, "tester"),
+      validator = chat_config.get_model_override(103, "validator"),
+      team_worker = chat_config.get_model_override(103, "team_worker"),
+      agent_builder = chat_config.get_model_override(103, "agent_builder"),
       swarm = chat_config.get_model_override(103, "swarm_worker"),
     }
   ]])
@@ -144,6 +163,11 @@ T["chat_config"]["set_all_models materializes per-agent overrides so clearing on
   expect.equality(facts.explorer, nil)
   expect.equality(facts.analyzer, { adapter = "openai", model = "gpt-5-mini", reasoning_effort = "low" })
   expect.equality(facts.sage, { adapter = "openai", model = "gpt-5-mini", reasoning_effort = "low" })
+  expect.equality(facts.implementer, { adapter = "openai", model = "gpt-5-mini", reasoning_effort = "low" })
+  expect.equality(facts.tester, { adapter = "openai", model = "gpt-5-mini", reasoning_effort = "low" })
+  expect.equality(facts.validator, { adapter = "openai", model = "gpt-5-mini", reasoning_effort = "low" })
+  expect.equality(facts.team_worker, { adapter = "openai", model = "gpt-5-mini", reasoning_effort = "low" })
+  expect.equality(facts.agent_builder, { adapter = "openai", model = "gpt-5-mini", reasoning_effort = "low" })
   expect.equality(facts.swarm, nil)
 end
 
@@ -296,6 +320,199 @@ T["chat_config"]["reset and CodeCompanionChatClosed clear state"] = function()
   expect.equality(facts.after_reset_allowed, true)
   expect.equality(facts.after_reset_model, nil)
   expect.equality(facts.after_close, nil)
+end
+
+T["chat_config"]["subagents restricts task/consult only, while team_presets restricts team only"] = function()
+  local facts = child.lua([[
+    local agents = require("hive.agents")
+    local chat_config = require("hive.agents.chat_config")
+    agents.setup({
+      load_default_agents = false,
+      load_cwd_agents = false,
+      keymap = {},
+      definitions = {
+        primary_sub_only = {
+          type = "agent",
+          name = "primary_sub_only",
+          description = "Restricts only subagents",
+          tools = { "read_file" },
+          permissions = { can_spawn_subagents = true, can_edit_files = true, can_run_commands = true },
+          subagents = { "explorer", "sage" },
+        },
+        primary_team_one = {
+          type = "agent",
+          name = "primary_team_one",
+          description = "Restricts team_presets to implementer",
+          tools = { "read_file" },
+          permissions = { can_spawn_subagents = true, can_edit_files = true, can_run_commands = true },
+          subagents = { "explorer", "sage" },
+          team_presets = { "Implementer" },
+        },
+        primary_team_none = {
+          type = "agent",
+          name = "primary_team_none",
+          description = "Restricts team_presets to empty",
+          tools = { "read_file" },
+          permissions = { can_spawn_subagents = true, can_edit_files = true, can_run_commands = true },
+          team_presets = {},
+        },
+      },
+    })
+
+    agents._chat_agents[501] = "primary_sub_only"
+    local t1, t1_r = chat_config.get_allowed_subagents(501, "task")
+    local c1, c1_r = chat_config.get_allowed_subagents(501, "consult")
+    local tm1, tm1_r = chat_config.get_allowed_subagents(501, "team")
+    local b1, b1_r = chat_config.get_allowed_subagents(501, "builder")
+
+    agents._chat_agents[502] = "primary_team_one"
+    local tm2, tm2_r = chat_config.get_allowed_subagents(502, "team")
+    local b2, b2_r = chat_config.get_allowed_subagents(502, "builder")
+
+    agents._chat_agents[503] = "primary_team_none"
+    local tm3, tm3_r = chat_config.get_allowed_subagents(503, "team")
+    local b3, b3_r = chat_config.get_allowed_subagents(503, "builder")
+
+    return {
+      t1 = t1, t1_r = t1_r,
+      c1 = c1, c1_r = c1_r,
+      tm1 = tm1, tm1_r = tm1_r,
+      b1 = b1, b1_r = b1_r,
+      tm2 = tm2, tm2_r = tm2_r,
+      b2 = b2, b2_r = b2_r,
+      tm3 = tm3, tm3_r = tm3_r,
+      b3 = b3, b3_r = b3_r,
+    }
+  ]])
+
+  expect.equality(facts.t1, { "explorer" })
+  expect.equality(facts.t1_r, true)
+  expect.equality(facts.c1, { "sage" })
+  expect.equality(facts.c1_r, true)
+  expect.equality(facts.tm1, { "implementer", "team_worker", "tester", "validator" })
+  expect.equality(facts.tm1_r, false)
+  expect.equality(facts.b1, { "agent_builder" })
+  expect.equality(facts.b1_r, false)
+  expect.equality(facts.tm2, { "implementer" })
+  expect.equality(facts.tm2_r, true)
+  expect.equality(facts.b2, { "agent_builder" })
+  expect.equality(facts.b2_r, false)
+  expect.equality(facts.tm3, {})
+  expect.equality(facts.tm3_r, true)
+  expect.equality(facts.b3, { "agent_builder" })
+  expect.equality(facts.b3_r, false)
+end
+
+T["chat_config"]["toggle_agent covers team and builder agents and normalizes back to nil"] = function()
+  local facts = child.lua([[
+    local chat_config = require("hive.agents.chat_config")
+
+    local off_impl = chat_config.toggle_agent(601, "implementer")
+    local off_builder = chat_config.toggle_agent(601, "agent_builder")
+    local team_after_off, team_r = chat_config.get_allowed_subagents(601, "team")
+    local builder_after_off, builder_r = chat_config.get_allowed_subagents(601, "builder")
+
+    local on_impl = chat_config.toggle_agent(601, "implementer")
+    local on_builder = chat_config.toggle_agent(601, "agent_builder")
+    local cfg = chat_config.get(601)
+
+    return {
+      off_impl = off_impl,
+      off_builder = off_builder,
+      team_after_off = team_after_off,
+      team_r = team_r,
+      builder_after_off = builder_after_off,
+      builder_r = builder_r,
+      on_impl = on_impl,
+      on_builder = on_builder,
+      normalized_nil = cfg == nil or cfg.allowed_agents == nil,
+    }
+  ]])
+
+  expect.equality(facts.off_impl, false)
+  expect.equality(facts.off_builder, false)
+  expect.equality(facts.team_after_off, { "team_worker", "tester", "validator" })
+  expect.equality(facts.team_r, true)
+  expect.equality(facts.builder_after_off, {})
+  expect.equality(facts.builder_r, true)
+  expect.equality(facts.on_impl, true)
+  expect.equality(facts.on_builder, true)
+  expect.equality(facts.normalized_nil, true)
+end
+
+T["chat_config"]["agents.sync_tool_schemas syncs team and build_agent safely on CodeCompanionChatToolAdded"] = function()
+  local facts = child.lua([[
+    local agents = require("hive.agents")
+    local chat_config = require("hive.agents.chat_config")
+    agents.setup({ load_default_agents = false, load_cwd_agents = false, keymap = {} })
+
+    local chat = {
+      bufnr = 701,
+      tool_registry = {
+        in_use = { team = true, build_agent = true },
+        schemas = {},
+      },
+    }
+    package.loaded["codecompanion"].buf_get_chat = function(bufnr)
+      if bufnr == 701 then return chat end
+      return nil
+    end
+
+    -- 1. Before build_agent/team expose build_schema: safe no-op
+    package.loaded["hive.tools.team"] = { name = "team" }
+    package.loaded["hive.tools.build_agent"] = nil
+    package.preload["hive.tools.build_agent"] = function() error("not yet") end
+    local ok_missing = pcall(agents.sync_tool_schemas, chat)
+
+    -- 2. When build_schema is exposed: CodeCompanionChatToolAdded updates schemas
+    local seen_team_arg, seen_builder_enabled, seen_builder_team
+    package.loaded["hive.tools.team"] = {
+      build_schema = function(allowed_team)
+        seen_team_arg = allowed_team
+        return { name = "team", allowed = allowed_team }
+      end,
+    }
+    package.preload["hive.tools.build_agent"] = nil
+    package.loaded["hive.tools.build_agent"] = {
+      build_schema = function(enabled, allowed_team)
+        seen_builder_enabled = enabled
+        seen_builder_team = allowed_team
+        return { name = "build_agent", enabled = enabled, allowed = allowed_team }
+      end,
+    }
+
+    chat_config.toggle_agent(701, "agent_builder")
+    chat_config.toggle_agent(701, "tester")
+
+    vim.api.nvim_exec_autocmds("User", {
+      pattern = "CodeCompanionChatToolAdded",
+      data = { bufnr = 701, tool = "team" },
+    })
+    vim.api.nvim_exec_autocmds("User", {
+      pattern = "CodeCompanionChatToolAdded",
+      data = { bufnr = 701, tool = "build_agent" },
+    })
+
+    return {
+      ok_missing = ok_missing,
+      seen_team_arg = seen_team_arg,
+      seen_builder_enabled = seen_builder_enabled,
+      seen_builder_team = seen_builder_team,
+      team_schema = chat.tool_registry.schemas["<tool>team</tool>"],
+      builder_schema = chat.tool_registry.schemas["<tool>build_agent</tool>"],
+    }
+  ]])
+
+  expect.equality(facts.ok_missing, true)
+  expect.equality(facts.seen_team_arg, { "implementer", "team_worker", "validator" })
+  expect.equality(facts.seen_builder_enabled, false)
+  expect.equality(facts.seen_builder_team, { "implementer", "team_worker", "validator" })
+  expect.equality(facts.team_schema, { name = "team", allowed = { "implementer", "team_worker", "validator" } })
+  expect.equality(facts.builder_schema, {
+    name = "build_agent",
+    enabled = false,
+    allowed = { "implementer", "team_worker", "validator" },
+  })
 end
 
 return T

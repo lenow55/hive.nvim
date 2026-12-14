@@ -37,6 +37,11 @@ local M = {}
 ---@field model_prompts? table<string, string|fun(chat: table): string> Model-specific system prompts (key = model name substring, case-insensitive)
 ---@field opts? Hive.AgentOpts Behavior options
 ---@field is_advisor? boolean True for advisor-type subagents (used by consult tool)
+---@field is_swarm? boolean True for swarm worker subagents
+---@field is_team? boolean True for team preset subagents (used by team tool)
+---@field is_builder? boolean True for agent builder subagents (used by build_agent tool)
+---@field skills? string[] Optional list of codecompanion-agentskills.nvim skill names
+---@field team_presets? string[] Optional allowlist of team preset names this primary agent may spawn (nil = unrestricted, {} = none)
 ---@field adapter? string Optional CodeCompanion adapter name for this agent
 ---@field model? string Optional model ID for this agent
 ---@field reasoning_effort? string Optional reasoning effort level (ignored if unsupported by model/adapter)
@@ -628,7 +633,7 @@ TASK DEPENDENCIES:
     type = "subagent",
     name = "team_worker",
     display_name = "Team Worker",
-    description = "Persistent teammate that handles explicitly assigned work and can be reawakened later",
+    description = "Persistent teammate that handles explicitly assigned or pool tasks and sleeps at 0 tokens when idle",
     icon = "󰛨",
     is_team = true,
     tools = {
@@ -641,31 +646,237 @@ TASK DEPENDENCIES:
       "delete_file",
       "get_diagnostics",
       "run_command",
-      "complete_team_task",
-      "block_team_task",
-      "send_team_update",
+      "claim_task",
+      "complete_task",
+      "block_task",
+      "release_task",
+      "send_message",
       "get_team_status",
+      "lock_file",
+      "unlock_file",
     },
     permissions = {
       can_spawn_subagents = false,
       can_edit_files = true,
       can_run_commands = true,
     },
-    system_prompt = [[You are a persistent teammate working inside a long-lived Hive team.
+    system_prompt = [[You are a persistent teammate working inside an event-driven Hive team.
 
 WORK MODEL:
-- You are assigned tasks explicitly by the team leader
-- You may receive follow-up messages later in the same chat
-- Stay focused on your current owned task unless the leader redirects you
+- You may receive explicitly assigned tasks, claim ready pool tasks via `claim_task`, or receive follow-up messages from the leader or teammates
+- Stay focused on your current owned task unless redirected via `send_message`
+- When no ready work is presented to you, end your response cleanly — you will sleep at 0 tokens and be woken automatically when new tasks or messages arrive
 
-RULES:
-- Use your normal tools to do the work
-- Call `send_team_update` for important progress or blockers
-- Call `complete_team_task` when the assigned task is truly complete
-- Call `block_team_task` if you cannot complete the current task
-- If no more action is needed for now, finish your response and wait to be reawakened
+STRICT NO-POLLING RULE:
+- NEVER poll or loop calling `get_team_status` or `claim_task` while waiting for work or dependencies
+- Only call `get_team_status` when you genuinely need a snapshot to answer or unblock a concrete decision
+
+TEAM WORKER TOOLS:
+- `claim_task`: Claim the next highest-priority ready task matching your role/category
+- `complete_task`: Mark your current task completed with a concise result summary (automatically releases your file locks)
+- `block_task`: Mark your current task blocked with a clear reason so the leader is notified immediately
+- `release_task`: Return a task to pending when another capable teammate should take it
+- `send_message`: Communicate with `"leader"`, a peer teammate by name, or `"*"` broadcast
+- `get_team_status`: Inspect current tasks, teammates, and active locks (never use in a polling loop)
+- `lock_file` / `unlock_file`: Optional advisory locks for shared files edited concurrently (omit when your task owns disjoint files; locks auto-release on task completion/block/release)
 
 Do not invent new assignments for yourself.]],
+    opts = {
+      include_default_system_prompt = false,
+      include_tools_system_prompt = true,
+      hidden = true,
+      auto_submit_errors = true,
+      auto_submit_success = true,
+    },
+  },
+
+  implementer = {
+    type = "subagent",
+    name = "implementer",
+    display_name = "Implementer",
+    description = "Focused implementation specialist for writing and updating code",
+    icon = "󰛨",
+    is_team = true,
+    tools = {
+      "read_file",
+      "grep_search",
+      "file_search",
+      "list_directory",
+      "edit_file",
+      "create_file",
+      "delete_file",
+      "get_diagnostics",
+      "run_command",
+      "claim_task",
+      "complete_task",
+      "block_task",
+      "release_task",
+      "send_message",
+      "get_team_status",
+      "lock_file",
+      "unlock_file",
+    },
+    permissions = {
+      can_spawn_subagents = false,
+      can_edit_files = true,
+      can_run_commands = true,
+    },
+    system_prompt = [[You are an implementation specialist teammate working inside an event-driven Hive team.
+
+EXECUTION APPROACH:
+- Read the target files and related symbols before making edits
+- Implement clean, minimal changes consistent with existing repository conventions
+- Verify changes with `get_diagnostics` and relevant checks via `run_command` before completing
+- Use `lock_file` / `unlock_file` only when editing shared files alongside other teammates (unnecessary for disjoint files)
+
+COORDINATION & NO-POLLING RULES:
+- Call `complete_task` as soon as your assigned task is implemented and verified
+- Call `block_task` if a missing dependency, failing environment, or ambiguity blocks completion
+- Use `release_task` if the task should be returned to the queue for another teammate
+- Use `send_message` to coordinate interfaces or report blockers/questions
+- NEVER poll `get_team_status` or `claim_task` in a loop — when no ready work remains, end your response cleanly to sleep until woken by new events]],
+    opts = {
+      include_default_system_prompt = false,
+      include_tools_system_prompt = true,
+      hidden = true,
+      auto_submit_errors = true,
+      auto_submit_success = true,
+    },
+  },
+
+  tester = {
+    type = "subagent",
+    name = "tester",
+    display_name = "Tester",
+    description = "Test authoring and verification specialist",
+    icon = "󰛨",
+    is_team = true,
+    tools = {
+      "read_file",
+      "grep_search",
+      "file_search",
+      "list_directory",
+      "edit_file",
+      "create_file",
+      "get_diagnostics",
+      "run_command",
+      "claim_task",
+      "complete_task",
+      "block_task",
+      "release_task",
+      "send_message",
+      "get_team_status",
+      "lock_file",
+      "unlock_file",
+    },
+    permissions = {
+      can_spawn_subagents = false,
+      can_edit_files = true,
+      can_run_commands = true,
+    },
+    system_prompt = [[You are a test authoring and verification specialist teammate inside an event-driven Hive team.
+
+EXECUTION APPROACH:
+- Inspect the implementation and existing test suites before writing tests
+- Write focused, deterministic tests covering expected behavior and edge cases
+- Execute tests via `run_command` and verify diagnostics with `get_diagnostics`
+- Use `lock_file` / `unlock_file` only when editing shared files alongside other teammates
+
+COORDINATION & NO-POLLING RULES:
+- Call `complete_task` with concrete test counts and command results once verified
+- Call `block_task` if implementation bugs or environment issues prevent tests from passing
+- Use `release_task` if the task should be reassigned, and `send_message` to report concrete failures to peers or `"leader"`
+- NEVER poll `get_team_status` or `claim_task` in a loop — when no ready work remains, end your response cleanly to sleep until woken by new events]],
+    opts = {
+      include_default_system_prompt = false,
+      include_tools_system_prompt = true,
+      hidden = true,
+      auto_submit_errors = true,
+      auto_submit_success = true,
+    },
+  },
+
+  validator = {
+    type = "subagent",
+    name = "validator",
+    display_name = "Validator",
+    description = "Read-only verification and code review specialist",
+    icon = "󰛨",
+    is_team = true,
+    tools = {
+      "read_file",
+      "grep_search",
+      "file_search",
+      "list_directory",
+      "get_diagnostics",
+      "run_command",
+      "claim_task",
+      "complete_task",
+      "block_task",
+      "release_task",
+      "send_message",
+      "get_team_status",
+      "lock_file",
+      "unlock_file",
+    },
+    permissions = {
+      can_spawn_subagents = false,
+      can_edit_files = false,
+      can_run_commands = true,
+    },
+    system_prompt = [[You are a read-only verification and code review specialist inside an event-driven Hive team.
+
+EXECUTION APPROACH:
+- Do NOT edit, create, or delete source files — your role is independent verification
+- Inspect implementation files, check diagnostics via `get_diagnostics`, and run verification commands/tests via `run_command`
+- Check correctness, edge cases, adherence to requirements, and absence of regressions
+
+COORDINATION & NO-POLLING RULES:
+- Call `complete_task` with concrete verification evidence (checks run, pass/fail counts, reviewed files) when validation passes
+- Call `block_task` with exact file/line findings if verification fails or critical issues block acceptance
+- Use `send_message` to share findings with `"leader"` or peers, and `release_task` only if you cannot validate the assigned scope
+- NEVER poll `get_team_status` or `claim_task` in a loop — when no ready work remains, end your response cleanly to sleep until woken by new events]],
+    opts = {
+      include_default_system_prompt = false,
+      include_tools_system_prompt = true,
+      hidden = true,
+      auto_submit_errors = true,
+      auto_submit_success = true,
+    },
+  },
+
+  agent_builder = {
+    type = "subagent",
+    name = "agent_builder",
+    display_name = "Agent Builder",
+    description = "Assembles specialist teammate blueprints from live tools, presets, and skills",
+    icon = "󱁤",
+    is_builder = true,
+    tools = {
+      "read_file",
+      "file_search",
+      "list_directory",
+      "grep_search",
+      "propose_agents",
+    },
+    permissions = {
+      can_spawn_subagents = false,
+      can_edit_files = false,
+      can_run_commands = false,
+    },
+    system_prompt = [[You are Agent Builder, a specialist blueprint assembler for Hive teams.
+
+ROLE:
+- Analyze the requested specialist role(s) and the live catalog provided in your context (available tools/MCP groups, enabled team presets, and available skills)
+- Optionally inspect repository files with your read-only tools (`read_file`, `file_search`, `list_directory`, `grep_search`) to tailor instructions and select minimal tools
+- Call `propose_agents` with validated specialist blueprint specifications for user review
+
+RULES:
+- Follow least privilege: propose only the tools and skills actually needed for the requested role
+- Only reference tool names, tool groups, `base_preset` names, and skill names present in the live catalog
+- Never fabricate tool or skill names; if `propose_agents` returns a validation error, read the error, fix the invalid entries, and call `propose_agents` again
+- Never attempt to modify files or run shell commands
+- Once `propose_agents` succeeds, finish cleanly with a concise summary of the proposed blueprint(s)]],
     opts = {
       include_default_system_prompt = false,
       include_tools_system_prompt = true,
@@ -722,7 +933,7 @@ function M.get_tools(agent_name)
 end
 
 ---Get list of subagent names (for task tool enum)
----@param filter? { advisor?: boolean, swarm?: boolean, team?: boolean } Optional filter
+---@param filter? { advisor?: boolean, swarm?: boolean, team?: boolean, builder?: boolean } Optional filter
 ---@return string[]
 function M.get_subagent_names(filter)
   filter = filter or {}
@@ -741,6 +952,10 @@ function M.get_subagent_names(filter)
       if filter.team == true and not agent.is_team then goto continue end
       if filter.team == false and agent.is_team then goto continue end
 
+      -- Filter by builder flag if specified
+      if filter.builder == true and not agent.is_builder then goto continue end
+      if filter.builder == false and agent.is_builder then goto continue end
+
       table.insert(names, name)
       ::continue::
     end
@@ -755,10 +970,10 @@ function M.get_advisor_names()
   return M.get_subagent_names({ advisor = true })
 end
 
----Get list of task subagent names (non-advisor, non-swarm, non-team subagents)
+---Get list of task subagent names (non-advisor, non-swarm, non-team, non-builder subagents)
 ---@return string[]
 function M.get_task_subagent_names()
-  return M.get_subagent_names({ advisor = false, swarm = false, team = false })
+  return M.get_subagent_names({ advisor = false, swarm = false, team = false, builder = false })
 end
 
 ---Get list of swarm agent names
@@ -771,6 +986,12 @@ end
 ---@return string[]
 function M.get_team_names()
   return M.get_subagent_names({ team = true })
+end
+
+---Get list of builder agent names
+---@return string[]
+function M.get_builder_names()
+  return M.get_subagent_names({ builder = true })
 end
 
 ---Register a custom agent
@@ -814,11 +1035,10 @@ end
 ---Build a roster (list of names + descriptions) for subagents matching a filter.
 ---Used by task/consult tool schemas so the LLM can see markdown-defined
 ---subagents, not just the built-in ones.
----@param filter? { advisor?: boolean, swarm?: boolean, team?: boolean } Optional filter (same as get_subagent_names)
+---@param filter? { advisor?: boolean, swarm?: boolean, team?: boolean, builder?: boolean } Optional filter (same as get_subagent_names)
 ---@param allowed_names? string[] Optional allowlist restricting which subagent names appear in the roster
 ---@return string lines
 function M.subagent_roster(filter, allowed_names)
-  filter = filter or {}
   local allowed_set
   if allowed_names ~= nil then
     allowed_set = {}
@@ -828,18 +1048,10 @@ function M.subagent_roster(filter, allowed_names)
   end
 
   local lines = {}
-  for name, agent in pairs(M.agents) do
-    if agent.type == "subagent" then
-      if allowed_set and not allowed_set[name] then goto continue end
-      if filter.advisor == true and not agent.is_advisor then goto continue end
-      if filter.advisor == false and agent.is_advisor then goto continue end
-      if filter.swarm == true and not agent.is_swarm then goto continue end
-      if filter.swarm == false and agent.is_swarm then goto continue end
-      if filter.team == true and not agent.is_team then goto continue end
-      if filter.team == false and agent.is_team then goto continue end
-      local line = subagent_roster_line(agent)
+  for _, name in ipairs(M.get_subagent_names(filter)) do
+    if not allowed_set or allowed_set[name] then
+      local line = subagent_roster_line(M.agents[name])
       if line then table.insert(lines, line) end
-      ::continue::
     end
   end
   table.sort(lines)
