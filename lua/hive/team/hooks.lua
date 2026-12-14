@@ -59,6 +59,12 @@ function TeamHooks:_handle_task_completed(team, payload)
   if task.kind == "validation" or member.role == self.config.task_completed.validator_role then return end
 
   local validator_role = self.config.task_completed.validator_role
+  local has_live_validator = (team.has_live_member_with_role and team:has_live_member_with_role(validator_role))
+    or (team.state and team.state.has_live_member_with_role and team.state:has_live_member_with_role(validator_role))
+  if not has_live_validator then return end
+
+  if team.tasks and team.tasks.has_validation_for and team.tasks:has_validation_for(task.id) then return end
+
   local validation_title = fmt("Validate %s", task.title)
   local validation_content = fmt(
     "Review completed work for %s.\n\nOriginal task: %s\nImplementation result: %s",

@@ -65,7 +65,7 @@ function TeamMailbox:read(recipient, opts)
   local results = {}
 
   for _, message in ipairs(self.messages) do
-    local matches = message.to == recipient or (include_broadcast and message.to == "*")
+    local matches = message.to == recipient or (include_broadcast and message.to == "*" and message.from ~= recipient)
     if matches and not message.read_by[recipient] then
       if mark_read then message.read_by[recipient] = true end
       table.insert(results, vim.deepcopy(message))
@@ -90,7 +90,7 @@ function TeamMailbox:recent(recipient, limit)
 
   for i = #self.messages, 1, -1 do
     local message = self.messages[i]
-    if message.to == recipient or message.to == "*" or recipient == "*" then
+    if recipient == "*" or message.to == recipient or (message.to == "*" and message.from ~= recipient) then
       table.insert(results, 1, vim.deepcopy(message))
       if #results >= max_items then break end
     end
