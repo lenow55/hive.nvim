@@ -316,13 +316,13 @@ T["team"]["manager tool creates a separate active team"] = function()
       members = {
         {
           name = "builder",
-          system_prompt = "Build carefully",
-          tools = { "read_file" },
+          preset = "implementer",
+          instructions = "Build carefully",
         },
         {
           name = "validator",
-          system_prompt = "Review carefully",
-          tools = { "get_diagnostics" },
+          preset = "validator",
+          instructions = "Review carefully",
         },
       },
     }, {})
@@ -415,13 +415,15 @@ T["team"]["leader can inspect shared tasks and inbox through team tool"] = funct
       members = {
         {
           name = "builder",
+          preset = "implementer",
           role = "implementer",
-          system_prompt = "Build carefully",
+          instructions = "Build carefully",
         },
         {
           name = "validator",
+          preset = "validator",
           role = "validator",
-          system_prompt = "Review carefully",
+          instructions = "Review carefully",
         },
       },
     }, {}).status == "success")

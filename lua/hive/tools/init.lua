@@ -103,6 +103,14 @@ M.tools = {
     local worker = require("hive.team.worker")
     return worker.get("get_team_status")
   end,
+  block_task = function()
+    local worker = require("hive.team.worker")
+    return worker.get("block_task")
+  end,
+  send_message = function()
+    local worker = require("hive.team.worker")
+    return worker.get("send_message")
+  end,
 }
 
 ---Get a tool definition

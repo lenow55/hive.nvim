@@ -386,4 +386,740 @@ T["dag_and_events"]["hooks: auto_validation fires only when live validator exist
   expect.equality(result.case3_source, "task_1")
 end
 
+local function setup_runtime_harness_lua()
+  return [[
+    package.loaded["hive.team.runtime"] = nil
+    package.loaded["hive.team.worker"] = nil
+    package.loaded["hive.team.init"] = nil
+    package.loaded["hive.team.events"] = nil
+    package.loaded["hive.team.state"] = nil
+    package.loaded["hive.team.tasks"] = nil
+    package.loaded["hive.team.messages"] = nil
+    package.loaded["hive.team.hooks"] = nil
+    package.loaded["hive.tools.team"] = nil
+    package.loaded["hive.tools.init"] = nil
+    package.loaded["hive.builder.blueprints"] = nil
+    package.loaded["hive.builder.skills"] = nil
+    package.loaded["hive.builder.catalog"] = nil
+    package.loaded["hive.tools.subagent.status_board"] = nil
+    package.loaded["hive.tools.subagent.lifecycle"] = nil
+    package.loaded["hive.tools.subagent.approval"] = nil
+    package.loaded["hive.agents.hierarchy"] = nil
+    package.loaded["hive.agents.chat_config"] = nil
+    package.loaded["hive.agents.registry"] = nil
+    package.loaded["hive.agents"] = nil
+
+    package.loaded["codecompanion.utils.log"] = {
+      debug = function() end,
+      info = function() end,
+      warn = function() end,
+      error = function() end,
+      trace = function() end,
+    }
+    package.loaded["codecompanion.config"] = {
+      constants = {
+        SYSTEM_ROLE = "system",
+        USER_ROLE = "user",
+        LLM_ROLE = "llm",
+      },
+      interactions = {
+        chat = {
+          tools = {
+            read_file = { description = "Read file" },
+            edit_file = { description = "Edit file" },
+            create_file = { description = "Create file" },
+            delete_file = { description = "Delete file" },
+            grep_search = { description = "Grep search" },
+            file_search = { description = "File search" },
+            list_directory = { description = "List directory" },
+            get_diagnostics = { description = "Get diagnostics" },
+            run_command = { description = "Run command" },
+            ask_questions = { description = "Ask questions" },
+            mcp__pg = { description = "Query postgres", opts = { _mcp_info = { server = "pg" } } },
+            groups = {
+              agent = {
+                description = "Built-in agent group",
+                tools = { "read_file", "edit_file", "ask_questions" },
+              },
+              mcp_pg = {
+                description = "MCP server pg",
+                tools = { "mcp__pg" },
+              },
+            },
+            opts = {
+              system_prompt = { enabled = false },
+            },
+          },
+        },
+      },
+    }
+
+    _G.deliveries = {}
+    package.loaded["hive.tools.subagent.delivery"] = {
+      request_delivery = function(chat, id, result, is_error, opts)
+        table.insert(_G.deliveries, {
+          chat = chat,
+          id = id,
+          result = result,
+          is_error = is_error,
+          opts = opts,
+        })
+      end,
+    }
+
+    _G.notifications = {}
+    package.loaded["hive.notify_controller"] = {
+      instance = function()
+        return {
+          notify = function(_self, status, msg)
+            table.insert(_G.notifications, { status = status, message = msg })
+          end,
+        }
+      end,
+    }
+
+    package.loaded["hive.agents.navigation"] = {
+      refresh_winbar = function() end,
+      setup_winbar = function() end,
+    }
+
+    _G.approval_spawns = {}
+    package.loaded["hive.tools.subagent.approval"] = {
+      on_child_spawned = function(parent_chat, child_bufnr)
+        table.insert(_G.approval_spawns, {
+          parent_bufnr = parent_chat and parent_chat.bufnr or nil,
+          child_bufnr = child_bufnr,
+        })
+      end,
+    }
+
+    function _G.make_mock_chat(bufnr, opts)
+      opts = opts or {}
+      local chat = {
+        bufnr = bufnr,
+        hidden = true,
+        status = "ready",
+        adapter = opts.adapter or { name = "openai", schema = { model = { default = "gpt-5-mini" } } },
+        settings = opts.settings or { model = "gpt-5-mini" },
+        messages = {},
+        context_items = {},
+        submits = 0,
+        stopped = false,
+        tool_outputs = {},
+        tools = {
+          tools_config = opts.tools_config or require("codecompanion.config").interactions.chat.tools,
+          refresh = function(self)
+            return self
+          end,
+        },
+      }
+      chat.tool_registry = {
+        in_use = {},
+        groups = {},
+        schemas = {},
+        added_single = {},
+        added_groups = {},
+        add_single_tool = function(self, name, add_opts)
+          add_opts = add_opts or {}
+          if self.in_use[name] then return nil end
+          self.in_use[name] = true
+          self.added_single[name] = {
+            visible = add_opts.visible,
+            config = add_opts.config,
+          }
+          local cfg = add_opts.config
+          if type(cfg) == "table" and type(cfg.callback) == "function" then
+            local ok_cb, resolved = pcall(cfg.callback)
+            if ok_cb and type(resolved) == "table" and resolved.schema then
+              self.schemas["<tool>" .. name .. "</tool>"] = resolved.schema
+            end
+          end
+          return self
+        end,
+        add_group = function(self, group_name, group_opts)
+          local tc = (group_opts and group_opts.config) or require("codecompanion.config").interactions.chat.tools
+          local g = tc.groups and tc.groups[group_name]
+          if not g then return nil end
+          self.added_groups[group_name] = true
+          self.groups[group_name] = vim.deepcopy(g.tools or {})
+          for _, m in ipairs(g.tools or {}) do
+            self.in_use[m] = true
+          end
+          return self
+        end,
+        add_tool_system_prompt = function() end,
+      }
+      chat.add_message = function(self, message, msg_opts)
+        local copy = vim.deepcopy(message)
+        copy._meta = msg_opts and msg_opts._meta or nil
+        table.insert(self.messages, copy)
+      end
+      chat.remove_tagged_message = function(self, tag)
+        self.messages = vim.tbl_filter(function(m)
+          return not (m._meta and m._meta.tag == tag)
+        end, self.messages)
+      end
+      chat.add_tool_output = function(self, _tool, out_opts)
+        table.insert(self.tool_outputs, out_opts)
+      end
+      chat.submit = function(self)
+        self.submits = self.submits + 1
+      end
+      chat.stop = function(self)
+        self.stopped = true
+      end
+      return chat
+    end
+
+    _G.spawn_calls = {}
+    local real_lifecycle = require("hive.tools.subagent.lifecycle")
+    real_lifecycle.create_child_chat = function(args)
+      table.insert(_G.spawn_calls, vim.deepcopy(args))
+      local bufnr = vim.api.nvim_create_buf(false, true)
+      local spec = args.model_spec_override
+      local adapter_name = (spec and spec.adapter) or "openai"
+      local model_name = (spec and spec.model) or "gpt-5-mini"
+      local settings = { model = model_name }
+      if spec and spec.reasoning_effort then settings["reasoning.effort"] = spec.reasoning_effort end
+      return _G.make_mock_chat(bufnr, {
+        adapter = { name = adapter_name, schema = { model = { default = model_name } } },
+        settings = settings,
+      })
+    end
+    real_lifecycle.hide_child_restore_parent = function() end
+
+    package.loaded["hive.tools.subagent"] = {
+      utils = require("hive.tools.subagent.utils"),
+      lifecycle = real_lifecycle,
+      status = require("hive.tools.subagent.status"),
+      status_board = require("hive.tools.subagent.status_board"),
+      approval = require("hive.tools.subagent.approval"),
+    }
+
+    local hive_config = require("hive.config")
+    hive_config.setup({
+      tools = {
+        team_coalesce_ms = 20,
+        interrupt_grace_ms = 50,
+        grace_rearm_debounce_ms = 0,
+      },
+    })
+  ]]
+end
+
+T["dag_and_events"]["lazy waiting startup: worker with blocked DAG task makes 0 submits until upstream complete_task wakes it immediately"] = function()
+  local result = child.lua(setup_runtime_harness_lua() .. [[
+    local runtime_mod = require("hive.team.runtime")
+    local team_tool = require("hive.tools.team")
+    local worker = require("hive.team.worker")
+    runtime_mod.TeamRuntime.clear_all()
+
+    local manager_bufnr = vim.api.nvim_create_buf(false, true)
+    local manager_chat = _G.make_mock_chat(manager_bufnr)
+
+    local create_res = team_tool.cmds[1]({ chat = manager_chat }, {
+      command = "create",
+      name = "dag-team",
+      members = {
+        { name = "dev", preset = "implementer" },
+        { name = "qa", preset = "tester" },
+      },
+      tasks = {
+        { id = "task_1", owner = "dev", content = "Implement feature" },
+        { id = "task_2", owner = "qa", content = "Test feature", dependencies = { "task_1" } },
+      },
+    }, {})
+
+    local team = runtime_mod.TeamRuntime.get_active(manager_bufnr)
+    local dev = team.teammates.dev
+    local qa = team.teammates.qa
+
+    local before = {
+      create_status = create_res.status,
+      dev_submits = dev.chat.submits,
+      dev_status = dev.status,
+      qa_submits = qa.chat.submits,
+      qa_status = qa.status,
+    }
+
+    local complete_tool = worker.get("complete_task")
+    local complete_res = complete_tool.cmds[1]({
+      chat = dev.chat,
+    }, {
+      result = "Implemented feature cleanly",
+    }, {})
+
+    local after = {
+      complete_status = complete_res.status,
+      task1_status = team.tasks:get("task_1").status,
+      task2_status = team.tasks:get("task_2").status,
+      qa_submits = qa.chat.submits,
+      qa_status = qa.status,
+      qa_last_msg = qa.chat.messages[#qa.chat.messages] and qa.chat.messages[#qa.chat.messages].content or "",
+    }
+
+    team:shutdown("done")
+    return { before = before, after = after }
+  ]])
+
+  expect.equality(result.before.create_status, "success")
+  expect.equality(result.before.dev_submits, 1)
+  expect.equality(result.before.dev_status, "running")
+  expect.equality(result.before.qa_submits, 0)
+  expect.equality(result.before.qa_status, "waiting")
+  expect.equality(result.after.complete_status, "success")
+  expect.equality(result.after.task1_status, "completed")
+  expect.equality(result.after.task2_status, "in_progress")
+  expect.equality(result.after.qa_submits, 1)
+  expect.equality(result.after.qa_status, "running")
+  expect.equality(result.after.qa_last_msg:find("task_2", 1, true) ~= nil, true)
+end
+
+T["dag_and_events"]["peer send_message wakes idle peer immediately; wake_count does not trigger stall_resubmit failure"] = function()
+  local result = child.lua(setup_runtime_harness_lua() .. [[
+    local runtime_mod = require("hive.team.runtime")
+    local worker = require("hive.team.worker")
+    runtime_mod.TeamRuntime.clear_all()
+
+    local manager_bufnr = vim.api.nvim_create_buf(false, true)
+    local manager_chat = _G.make_mock_chat(manager_bufnr)
+    local team = runtime_mod.TeamRuntime.new({
+      name = "wake-team",
+      manager_chat = manager_chat,
+      coalesce_ms = 20,
+    })
+
+    assert(team:add_member({ name = "dev", preset = "implementer" }))
+    assert(team:add_member({ name = "qa", preset = "tester" }))
+
+    local dev = team.teammates.dev
+    local qa = team.teammates.qa
+    local send_tool = worker.get("send_message")
+    local complete_tool = worker.get("complete_task")
+
+    -- Initial task to make dev running and qa idle
+    assert(team:add_tasks({ { id = "t0", owner = "dev", content = "Init" } }))
+    qa.status = "idle"
+    team.state:set_member_status("qa", "idle")
+
+    -- Wake qa 5 times via alternating peer messages and tasks
+    for i = 1, 5 do
+      if i % 2 == 1 then
+        local msg_res = send_tool.cmds[1]({ chat = dev.chat }, {
+          to = "qa",
+          content = "Peer check #" .. i,
+          type = "update",
+        }, {})
+        assert(msg_res.status == "success")
+      else
+        assert(team:add_tasks({ { owner = "qa", content = "Follow-up task #" .. i } }))
+        assert(complete_tool.cmds[1]({ chat = qa.chat }, { result = "ok " .. i }, {}).status == "success")
+      end
+      assert(qa.status == "running")
+      vim.api.nvim_exec_autocmds("User", {
+        pattern = "CodeCompanionChatDone",
+        data = { bufnr = qa.bufnr },
+      })
+      assert(qa.status == "idle")
+    end
+
+    local qa_wake_count = qa.wake_count
+    local qa_submits = qa.chat.submits
+    local qa_stall_count = qa.stall_resubmit_count
+    local qa_status = qa.status
+
+    -- Duplicate CodeCompanionChatDone within CHATDONE_DEDUP_MS on stalled dev is ignored
+    local submits_before_dup = dev.chat.submits
+    vim.api.nvim_exec_autocmds("User", {
+      pattern = "CodeCompanionChatDone",
+      data = { bufnr = dev.bufnr },
+    })
+    vim.api.nvim_exec_autocmds("User", {
+      pattern = "CodeCompanionChatDone",
+      data = { bufnr = dev.bufnr },
+    })
+    local submits_after_dup = dev.chat.submits
+    local dev_stall_count = dev.stall_resubmit_count
+
+    team:shutdown("done")
+    return {
+      qa_wake_count = qa_wake_count,
+      qa_submits = qa_submits,
+      qa_stall_count = qa_stall_count,
+      qa_status = qa_status,
+      submits_before_dup = submits_before_dup,
+      submits_after_dup = submits_after_dup,
+      dev_stall_count = dev_stall_count,
+    }
+  ]])
+
+  expect.equality(result.qa_wake_count, 5)
+  expect.equality(result.qa_submits, 5)
+  expect.equality(result.qa_stall_count, 0)
+  expect.equality(result.qa_status, "idle")
+  expect.equality(result.submits_after_dup - result.submits_before_dup, 1)
+  expect.equality(result.dev_stall_count, 1)
+end
+
+T["dag_and_events"]["single-worker failure isolates fault, releases locks, checks broken-DAG deadlock, and keeps healthy peers alive"] = function()
+  local result = child.lua(setup_runtime_harness_lua() .. [[
+    local runtime_mod = require("hive.team.runtime")
+    local worker = require("hive.team.worker")
+    runtime_mod.TeamRuntime.clear_all()
+
+    local manager_bufnr = vim.api.nvim_create_buf(false, true)
+    local manager_chat = _G.make_mock_chat(manager_bufnr)
+    local team = runtime_mod.TeamRuntime.new({
+      name = "fault-team",
+      manager_chat = manager_chat,
+      coalesce_ms = 20,
+    })
+
+    assert(team:add_member({ name = "dev", preset = "implementer" }))
+    assert(team:add_member({ name = "qa", preset = "tester" }))
+    assert(team:add_tasks({
+      { id = "task_1", owner = "dev", content = "Write module" },
+      { id = "task_2", owner = "qa", content = "Test module", dependencies = { "task_1" } },
+    }))
+
+    local dev = team.teammates.dev
+    local qa = team.teammates.qa
+    local lock_tool = worker.get("lock_file")
+    assert(lock_tool.cmds[1]({ chat = dev.chat }, { path = "a.lua" }, {}).status == "success")
+
+    dev.chat.status = "error"
+    vim.api.nvim_exec_autocmds("User", {
+      pattern = "CodeCompanionChatDone",
+      data = { bufnr = dev.bufnr },
+    })
+
+    vim.wait(100, function() return #_G.deliveries >= 1 end)
+    vim.wait(30)
+
+    local locked_after = team.state:is_locked("a.lua")
+    local delivery_text = _G.deliveries[1] and _G.deliveries[1].result or ""
+
+    local out = {
+      dev_status = dev.status,
+      qa_status = qa.status,
+      team_status = team.state.status,
+      locked_after = locked_after,
+      task1_status = team.tasks:get("task_1").status,
+      delivery_count = #_G.deliveries,
+      has_member_failed = delivery_text:find("member_failed", 1, true) ~= nil,
+      has_deadlock = delivery_text:find("deadlock", 1, true) ~= nil,
+    }
+
+    team:shutdown("done")
+    return out
+  ]])
+
+  expect.equality(result.dev_status, "failed")
+  expect.equality(result.qa_status, "waiting")
+  expect.equality(result.team_status, "active")
+  expect.equality(result.locked_after, false)
+  expect.equality(result.task1_status, "blocked")
+  expect.equality(result.delivery_count, 1)
+  expect.equality(result.has_member_failed, true)
+  expect.equality(result.has_deadlock, true)
+end
+
+T["dag_and_events"]["user stop enters paused with interrupt_grace_ms, blocks send_message auto-wake, re-arms on InsertEnter, notifies on expiry, and resumes on manual submit"] = function()
+  local result = child.lua(setup_runtime_harness_lua() .. [[
+    local runtime_mod = require("hive.team.runtime")
+    runtime_mod.TeamRuntime.clear_all()
+
+    local manager_bufnr = vim.api.nvim_create_buf(false, true)
+    local manager_chat = _G.make_mock_chat(manager_bufnr)
+    local team = runtime_mod.TeamRuntime.new({
+      name = "pause-team",
+      manager_chat = manager_chat,
+      coalesce_ms = 20,
+    })
+
+    assert(team:add_member({ name = "dev", preset = "implementer" }))
+    assert(team:add_tasks({ { id = "task_1", owner = "dev", content = "Work" } }))
+    local dev = team.teammates.dev
+
+    vim.api.nvim_exec_autocmds("User", {
+      pattern = "CodeCompanionChatStopped",
+      data = { bufnr = dev.bufnr },
+    })
+
+    local status_after_stop = dev.status
+    local in_grace_after_stop = dev.in_grace
+    local team_status_after_stop = team.state.status
+    local submits_before_msg = dev.chat.submits
+
+    team:send_message({ to = "dev", content = "note" })
+    local submits_after_msg = dev.chat.submits
+    local unread_while_paused = team.mailbox:count_unread("dev")
+    local deliveries_while_in_grace = #_G.deliveries
+
+    local deadline1 = dev.grace_deadline
+    vim.wait(15)
+    vim.api.nvim_exec_autocmds("InsertEnter", { buffer = dev.bufnr })
+    local deadline2 = dev.grace_deadline
+
+    vim.wait(150, function() return #_G.deliveries >= 1 end)
+    vim.wait(30)
+
+    local status_after_expiry = dev.status
+    local in_grace_after_expiry = dev.in_grace
+    local delivery_count = #_G.deliveries
+    local delivery_text = _G.deliveries[1] and _G.deliveries[1].result or ""
+
+    vim.api.nvim_exec_autocmds("User", {
+      pattern = "CodeCompanionRequestStarted",
+      data = { bufnr = dev.bufnr },
+    })
+    local status_after_resume = dev.status
+
+    team:shutdown("done")
+    return {
+      status_after_stop = status_after_stop,
+      in_grace_after_stop = in_grace_after_stop,
+      team_status_after_stop = team_status_after_stop,
+      submits_before_msg = submits_before_msg,
+      submits_after_msg = submits_after_msg,
+      unread_while_paused = unread_while_paused,
+      deliveries_while_in_grace = deliveries_while_in_grace,
+      rearmed = deadline2 > deadline1,
+      status_after_expiry = status_after_expiry,
+      in_grace_after_expiry = in_grace_after_expiry,
+      delivery_count = delivery_count,
+      has_member_paused = delivery_text:find("member_paused", 1, true) ~= nil,
+      status_after_resume = status_after_resume,
+    }
+  ]])
+
+  expect.equality(result.status_after_stop, "paused")
+  expect.equality(result.in_grace_after_stop, true)
+  expect.equality(result.team_status_after_stop, "active")
+  expect.equality(result.submits_before_msg, 1)
+  expect.equality(result.submits_after_msg, 1)
+  expect.equality(result.unread_while_paused, 1)
+  expect.equality(result.deliveries_while_in_grace, 0)
+  expect.equality(result.rearmed, true)
+  expect.equality(result.status_after_expiry, "paused")
+  expect.equality(result.in_grace_after_expiry, false)
+  expect.equality(result.delivery_count, 1)
+  expect.equality(result.has_member_paused, true)
+  expect.equality(result.status_after_resume, "running")
+end
+
+T["dag_and_events"]["team tool rejects caller-supplied tools on both preset and blueprint_id, spawns immutable approved blueprint with visible=true tools and agentskills"] = function()
+  local result = child.lua(setup_runtime_harness_lua() .. [[
+    package.preload["codecompanion.skills"] = function()
+      error("FORBIDDEN codecompanion.skills")
+    end
+    package.loaded["codecompanion._extensions.agentskills"] = {
+      get_skills = function()
+        return {
+          tdd = {
+            name = function() return "tdd" end,
+            description = function() return "Test-driven development" end,
+            read_content = function() return "Always write failing test first." end,
+            opts = { scripts_require_approval = false },
+          },
+        }
+      end,
+    }
+
+    local runtime_mod = require("hive.team.runtime")
+    local blueprints = require("hive.builder.blueprints")
+    local catalog = require("hive.builder.catalog")
+    local team_tool = require("hive.tools.team")
+    runtime_mod.TeamRuntime.clear_all()
+    blueprints.clear_all()
+
+    local manager_bufnr = vim.api.nvim_create_buf(false, true)
+    local manager_chat = _G.make_mock_chat(manager_bufnr)
+
+    -- 1. Reject tools on preset
+    local bad_preset = team_tool.cmds[1]({ chat = manager_chat }, {
+      command = "create",
+      name = "sec-1",
+      members = {
+        { name = "x", preset = "implementer", tools = { "mcp__pg" } },
+      },
+    }, {})
+
+    -- 2. Enqueue & approve blueprint
+    local snap = catalog.build_snapshot(manager_chat)
+    local batch = assert(blueprints.enqueue_batch(manager_chat, {
+      {
+        name = "pg_dev",
+        base_preset = "implementer",
+        role = "pg_engineer",
+        tools = { "read_file", "mcp__pg" },
+        skills = { "tdd" },
+        system_prompt = "Handle PostgreSQL migrations",
+        model_spec = { adapter = "anthropic", model = "claude-sonnet-4", reasoning_effort = "high" },
+      },
+    }, snap))
+    local frozen = assert(blueprints.approve(manager_bufnr, batch.pending_ids[1]))
+    -- Simulate frozen blueprint containing a group that holds an excluded tool (defense in depth)
+    blueprints._stores[manager_bufnr].approved[frozen.id].tools = { "read_file", "mcp__pg", "agent" }
+
+    -- 3. Reject tools on blueprint_id
+    local bad_bp = team_tool.cmds[1]({ chat = manager_chat }, {
+      command = "create",
+      name = "sec-2",
+      members = {
+        { name = "x", blueprint_id = frozen.id, tools = { "run_command" } },
+      },
+    }, {})
+
+    -- 4. Valid blueprint_id spawn
+    local ok_bp = team_tool.cmds[1]({ chat = manager_chat }, {
+      command = "create",
+      name = "bp-team",
+      members = {
+        { name = "x", blueprint_id = frozen.id },
+      },
+    }, {})
+
+    local team = runtime_mod.TeamRuntime.get_active(manager_bufnr)
+    local member_rt = team.teammates.x
+    local reg = member_rt.chat.tool_registry
+
+    local has_skill_ctx = false
+    for _, item in ipairs(member_rt.chat.context_items) do
+      if item.id == "<editor_context>skill:tdd</editor_context>" then
+        has_skill_ctx = true
+        break
+      end
+    end
+
+    local has_skill_msg = false
+    for _, msg in ipairs(member_rt.chat.messages) do
+      if type(msg.content) == "string" and msg.content:find('<agent-skill name="tdd">', 1, true) then
+        has_skill_msg = true
+        break
+      end
+    end
+
+    local all_worker_visible = true
+    for _, wname in ipairs(runtime_mod.TEAM_WORKER_TOOLS) do
+      if not reg.in_use[wname] or not reg.added_single[wname] or reg.added_single[wname].visible ~= true then
+        all_worker_visible = false
+        break
+      end
+    end
+
+    local last_spawn = _G.spawn_calls[#_G.spawn_calls]
+    local out = {
+      bad_preset_status = bad_preset.status,
+      bad_bp_status = bad_bp.status,
+      ok_bp_status = ok_bp.status,
+      has_read_file = reg.in_use.read_file == true,
+      read_file_visible = reg.added_single.read_file and reg.added_single.read_file.visible or false,
+      has_mcp_pg = reg.in_use.mcp__pg == true,
+      mcp_pg_visible = reg.added_single.mcp__pg and reg.added_single.mcp__pg.visible or false,
+      has_edit_from_filtered_agent = reg.in_use.edit_file == true,
+      edit_visible = reg.added_single.edit_file and reg.added_single.edit_file.visible or false,
+      agent_group_added_blindly = reg.added_groups.agent == true,
+      has_ask_questions = reg.in_use.ask_questions == true,
+      has_run_command = reg.in_use.run_command == true,
+      all_worker_visible = all_worker_visible,
+      has_skill_ctx = has_skill_ctx,
+      has_skill_msg = has_skill_msg,
+      spawn_agent_name = last_spawn and last_spawn.agent_name or nil,
+      spawn_model_spec = last_spawn and last_spawn.model_spec_override or nil,
+      approval_count = #_G.approval_spawns,
+    }
+
+    team:shutdown("done")
+    blueprints.clear_all()
+    return out
+  ]])
+
+  expect.equality(result.bad_preset_status, "error")
+  expect.equality(result.bad_bp_status, "error")
+  expect.equality(result.ok_bp_status, "success")
+  expect.equality(result.has_read_file, true)
+  expect.equality(result.read_file_visible, true)
+  expect.equality(result.has_mcp_pg, true)
+  expect.equality(result.mcp_pg_visible, true)
+  expect.equality(result.has_edit_from_filtered_agent, true)
+  expect.equality(result.edit_visible, true)
+  expect.equality(result.agent_group_added_blindly, false)
+  expect.equality(result.has_ask_questions, false)
+  expect.equality(result.has_run_command, false)
+  expect.equality(result.all_worker_visible, true)
+  expect.equality(result.has_skill_ctx, true)
+  expect.equality(result.has_skill_msg, true)
+  expect.equality(result.spawn_agent_name, "implementer")
+  expect.equality(result.spawn_model_spec, {
+    adapter = "anthropic",
+    model = "claude-sonnet-4",
+    reasoning_effort = "high",
+  })
+  expect.equality(result.approval_count, 1)
+end
+
+T["dag_and_events"]["team.build_schema({}) omits empty enum and registers status_board provider"] = function()
+  local result = child.lua(setup_runtime_harness_lua() .. [[
+    local runtime_mod = require("hive.team.runtime")
+    local team_tool = require("hive.tools.team")
+    local status_board = require("hive.tools.subagent.status_board")
+    runtime_mod.TeamRuntime.clear_all()
+
+    local schema = team_tool.build_schema({})
+    local props = schema["function"].parameters.properties
+    local members_preset = props.members.items.properties.preset
+    local member_preset = props.member.properties.preset
+
+    local manager_bufnr = vim.api.nvim_create_buf(false, true)
+    local manager_chat = _G.make_mock_chat(manager_bufnr)
+    local team = runtime_mod.TeamRuntime.new({
+      name = "board-team",
+      manager_chat = manager_chat,
+    })
+
+    assert(team:add_member({ name = "dev", preset = "implementer" }))
+    assert(team:add_member({ name = "qa", preset = "tester" }))
+    assert(team:add_tasks({
+      { id = "task_1", owner = "dev", content = "Code" },
+      { id = "task_2", owner = "qa", content = "Verify", dependencies = { "task_1" } },
+    }))
+
+    local board = status_board._boards[manager_bufnr]
+    local provider_key = "team:" .. team.state.id
+    local provider = nil
+    if board then
+      for i, k in ipairs(board.keys) do
+        if k == provider_key then
+          provider = board.providers[i]
+          break
+        end
+      end
+    end
+
+    local lines = provider and provider.build_lines("⠋") or {}
+    local rendered = table.concat(lines, "\n")
+
+    team:shutdown("done")
+    local board_after = status_board._boards[manager_bufnr]
+
+    return {
+      members_preset_has_enum = members_preset.enum ~= nil,
+      member_preset_has_enum = member_preset.enum ~= nil,
+      provider_registered = provider ~= nil,
+      rendered = rendered,
+      board_cleaned = board_after == nil,
+    }
+  ]])
+
+  expect.equality(result.members_preset_has_enum, false)
+  expect.equality(result.member_preset_has_enum, false)
+  expect.equality(result.provider_registered, true)
+  expect.equality(result.rendered:find("waiting", 1, true) ~= nil, true)
+  expect.equality(result.rendered:find("working", 1, true) ~= nil, true)
+  expect.equality(result.rendered:find("task_1", 1, true) ~= nil, true)
+  expect.equality(result.rendered:find("openai/gpt-5-mini", 1, true) ~= nil, true)
+  expect.equality(result.board_cleaned, true)
+end
+
 return T
