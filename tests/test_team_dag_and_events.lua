@@ -1122,4 +1122,397 @@ T["dag_and_events"]["team.build_schema({}) omits empty enum and registers status
   expect.equality(result.board_cleaned, true)
 end
 
+T["dag_and_events"]["chat.tools:refresh() and Chat:submit() preserve per-chat worker and custom tools_config overrides"] = function()
+  local result = child.lua(setup_runtime_harness_lua() .. [[
+    local cc_tools = require("codecompanion.config").interactions.chat.tools
+    -- Simulate Task 7 pre-Task-8 state: global cc_config has legacy swarm bindings for worker tools,
+    -- omits block_task/send_message, and does not list custom/MCP tools added per chat.
+    cc_tools.claim_task = { tag = "legacy_swarm_claim", description = "Swarm claim" }
+    cc_tools.complete_task = { tag = "legacy_swarm_complete", description = "Swarm complete" }
+    cc_tools.release_task = { tag = "legacy_swarm_release", description = "Swarm release" }
+    cc_tools.lock_file = { tag = "legacy_swarm_lock", description = "Swarm lock" }
+    cc_tools.unlock_file = { tag = "legacy_swarm_unlock", description = "Swarm unlock" }
+    cc_tools.mcp__pg = nil
+
+    package.loaded["hive.tools"] = {
+      get = function(name)
+        if name == "my_custom_hive_tool" then
+          return {
+            name = "my_custom_hive_tool",
+            schema = { ["function"] = { name = "my_custom_hive_tool", description = "Custom Hive tool" } },
+          }
+        end
+        return nil
+      end,
+    }
+
+    -- Simulate real CodeCompanion v20.4.0 Chat:submit() -> Tools:refresh() replacing tools_config wholesale.
+    local base_make_chat = _G.make_mock_chat
+    _G.make_mock_chat = function(bufnr, opts)
+      local c = base_make_chat(bufnr, opts)
+      c.tools = {
+        tools_config = vim.deepcopy(cc_tools),
+        refresh = function(tools_self)
+          tools_self.tools_config = vim.deepcopy(cc_tools)
+          return tools_self
+        end,
+      }
+      local orig_submit = c.submit
+      c.submit = function(chat_self, submit_opts)
+        chat_self.tools:refresh({ adapter = chat_self.adapter })
+        return orig_submit(chat_self, submit_opts)
+      end
+      return c
+    end
+
+    local runtime_mod = require("hive.team.runtime")
+    local blueprints = require("hive.builder.blueprints")
+    local catalog = require("hive.builder.catalog")
+    local team_tool = require("hive.tools.team")
+    runtime_mod.TeamRuntime.clear_all()
+    blueprints.clear_all()
+
+    local manager_bufnr = vim.api.nvim_create_buf(false, true)
+    local manager_tools_cfg = vim.deepcopy(cc_tools)
+    manager_tools_cfg.mcp__pg = { tag = "mcp_pg_cfg", description = "Query postgres", opts = { _mcp_info = { server = "pg" } } }
+    local manager_chat = base_make_chat(manager_bufnr, { tools_config = manager_tools_cfg })
+    manager_chat.tools.refresh = function(tools_self)
+      return tools_self
+    end
+
+    local snap = catalog.build_snapshot(manager_chat)
+    local batch = assert(blueprints.enqueue_batch(manager_chat, {
+      {
+        name = "custom_dev",
+        base_preset = "implementer",
+        role = "implementer",
+        tools = { "read_file", "mcp__pg" },
+        system_prompt = "Build with custom tools",
+      },
+    }, snap))
+    local frozen = assert(blueprints.approve(manager_bufnr, batch.pending_ids[1]))
+    -- Inject a hive.tools-backed custom tool into frozen approved blueprint tools
+    blueprints._stores[manager_bufnr].approved[frozen.id].tools = { "read_file", "my_custom_hive_tool", "mcp__pg" }
+
+    assert(team_tool.cmds[1]({ chat = manager_chat }, {
+      command = "create",
+      name = "refresh-team",
+      members = {
+        { name = "dev", blueprint_id = frozen.id },
+      },
+      tasks = {
+        { id = "task_1", owner = "dev", content = "Run tools after submit" },
+      },
+    }, {}).status == "success")
+
+    local team = runtime_mod.TeamRuntime.get_active(manager_bufnr)
+    local dev = team.teammates.dev
+    local tc_after_submit = dev.chat.tools.tools_config
+
+    -- Explicit extra refresh should also retain overrides
+    dev.chat.tools:refresh({ adapter = dev.chat.adapter })
+    local tc_after_refresh = dev.chat.tools.tools_config
+
+    -- Also simulate CodeCompanionChatModel wiping tools_config with global config
+    dev.chat.tools.tools_config = vim.deepcopy(cc_tools)
+    vim.api.nvim_exec_autocmds("User", {
+      pattern = "CodeCompanionChatModel",
+      data = { bufnr = dev.bufnr, adapter = dev.chat.adapter },
+    })
+    local tc_after_model = dev.chat.tools.tools_config
+
+    local function inspect_tc(tc)
+      local claim_resolved = tc.claim_task and tc.claim_task.callback and tc.claim_task.callback() or nil
+      local complete_resolved = tc.complete_task and tc.complete_task.callback and tc.complete_task.callback() or nil
+      local block_resolved = tc.block_task and tc.block_task.callback and tc.block_task.callback() or nil
+      local send_resolved = tc.send_message and tc.send_message.callback and tc.send_message.callback() or nil
+      local custom_resolved = tc.my_custom_hive_tool and tc.my_custom_hive_tool.callback and tc.my_custom_hive_tool.callback() or nil
+      return {
+        claim_is_worker = tc.claim_task ~= nil and tc.claim_task.tag == nil and claim_resolved ~= nil and claim_resolved.name == "claim_task",
+        complete_is_worker = tc.complete_task ~= nil and tc.complete_task.tag == nil and complete_resolved ~= nil and complete_resolved.name == "complete_task",
+        has_block_task = block_resolved ~= nil and block_resolved.name == "block_task",
+        has_send_message = send_resolved ~= nil and send_resolved.name == "send_message",
+        has_custom_hive_tool = custom_resolved ~= nil and custom_resolved.name == "my_custom_hive_tool",
+        has_mcp_pg = tc.mcp__pg ~= nil and tc.mcp__pg.tag == "mcp_pg_cfg",
+        has_read_file = tc.read_file ~= nil,
+      }
+    end
+
+    local out = {
+      submits = dev.chat.submits,
+      after_submit = inspect_tc(tc_after_submit),
+      after_refresh = inspect_tc(tc_after_refresh),
+      after_model = inspect_tc(tc_after_model),
+    }
+
+    team:shutdown("done")
+    blueprints.clear_all()
+    return out
+  ]])
+
+  expect.equality(result.submits, 1)
+  for _, stage in ipairs({ "after_submit", "after_refresh", "after_model" }) do
+    expect.equality(result[stage].claim_is_worker, true)
+    expect.equality(result[stage].complete_is_worker, true)
+    expect.equality(result[stage].has_block_task, true)
+    expect.equality(result[stage].has_send_message, true)
+    expect.equality(result[stage].has_custom_hive_tool, true)
+    expect.equality(result[stage].has_mcp_pg, true)
+    expect.equality(result[stage].has_read_file, true)
+  end
+end
+
+T["dag_and_events"]["on_completed callback captures API errors before CodeCompanion resets chat.status to ''"] = function()
+  local result = child.lua(setup_runtime_harness_lua() .. [[
+    -- Add CodeCompanion v20.4.0 callback & Chat:finish() semantics to mock chats
+    local base_make_chat = _G.make_mock_chat
+    _G.make_mock_chat = function(bufnr, opts)
+      local c = base_make_chat(bufnr, opts)
+      c.callbacks = {}
+      c.add_callback = function(self, event, cb)
+        self.callbacks[event] = self.callbacks[event] or {}
+        if type(cb) == "function" then table.insert(self.callbacks[event], cb) end
+        return self
+      end
+      c.remove_callback = function(self, event, cb)
+        local list = self.callbacks[event]
+        if not list then return self end
+        for i = #list, 1, -1 do
+          if list[i] == cb then table.remove(list, i) end
+        end
+        return self
+      end
+      c.finish_v20 = function(self, finish_status, err_msg)
+        -- Exact CodeCompanion v20.4.0 order:
+        -- 1. Capture pre-reset status -> 2. ready_for_input resets chat.status = "" -> 3. dispatch on_completed -> 4. fire ChatDone
+        self.status = ""
+        for _, cb in ipairs(self.callbacks.on_completed or {}) do
+          cb(self, { status = finish_status, error = err_msg })
+        end
+        vim.api.nvim_exec_autocmds("User", {
+          pattern = "CodeCompanionChatDone",
+          data = { bufnr = self.bufnr },
+        })
+      end
+      return c
+    end
+
+    local runtime_mod = require("hive.team.runtime")
+    local worker = require("hive.team.worker")
+    runtime_mod.TeamRuntime.clear_all()
+
+    local manager_bufnr = vim.api.nvim_create_buf(false, true)
+    local manager_chat = _G.make_mock_chat(manager_bufnr)
+    local team = runtime_mod.TeamRuntime.new({
+      name = "api-err-team",
+      manager_chat = manager_chat,
+      coalesce_ms = 20,
+    })
+
+    assert(team:add_member({ name = "dev", preset = "implementer" }))
+    assert(team:add_member({ name = "qa", preset = "tester" }))
+    assert(team:add_tasks({
+      { id = "task_1", owner = "dev", content = "Implement feature" },
+      { id = "task_2", owner = "qa", content = "Follow-up task" },
+    }))
+
+    local dev = team.teammates.dev
+    local qa = team.teammates.qa
+    local lock_tool = worker.get("lock_file")
+    assert(lock_tool.cmds[1]({ chat = dev.chat }, { path = "err.lua" }, {}).status == "success")
+
+    -- Simulate real Chat:finish(): chat.status is already "" when ChatDone fires, only on_completed saw status="error"
+    dev.chat:finish_v20("error", "429 Rate Limit")
+
+    vim.wait(100, function() return #_G.deliveries >= 1 end)
+    vim.wait(30)
+
+    -- Also verify qa Turn 1 success then Turn 2 error resets capture per turn and detects Turn 2 error
+    assert(worker.get("complete_task").cmds[1]({ chat = qa.chat }, { result = "Turn 1 done" }, {}).status == "success")
+    qa.chat:finish_v20("success", nil)
+    local qa_after_turn1 = qa.status
+
+    assert(team:add_tasks({ { id = "task_3", owner = "qa", content = "Second wave" } }))
+    qa.chat:finish_v20("error", "502 Bad Gateway")
+
+    local out = {
+      dev_status = dev.status,
+      dev_chat_status = dev.chat.status,
+      task1_status = team.tasks:get("task_1").status,
+      err_lock_still_held = team.state:is_locked("err.lua"),
+      delivery_text = _G.deliveries[1] and _G.deliveries[1].result or "",
+      qa_after_turn1 = qa_after_turn1,
+      qa_after_turn2_err = qa.status,
+      task3_status = team.tasks:get("task_3").status,
+      team_status = team.state.status,
+    }
+
+    team:shutdown("done")
+    return out
+  ]])
+
+  expect.equality(result.dev_status, "failed")
+  expect.equality(result.dev_chat_status, "")
+  expect.equality(result.task1_status, "blocked")
+  expect.equality(result.err_lock_still_held, false)
+  expect.equality(result.delivery_text:find("member_failed", 1, true) ~= nil, true)
+  expect.equality(result.qa_after_turn1, "idle")
+  expect.equality(result.qa_after_turn2_err, "failed")
+  expect.equality(result.task3_status, "blocked")
+  expect.equality(result.team_status, "active")
+end
+
+T["dag_and_events"]["custom presets with tools='inherit' or direct excluded single tools do not crash and strip excluded tools"] = function()
+  local result = child.lua(setup_runtime_harness_lua() .. [[
+    local activated_presets = {}
+    local registry = require("hive.agents.registry")
+    local runtime_mod = require("hive.team.runtime")
+    local team_tool = require("hive.tools.team")
+    local catalog = require("hive.builder.catalog")
+    runtime_mod.TeamRuntime.clear_all()
+
+    -- Spy hive.agents.activate so we prove raw activate is bypassed for both unsafe preset forms
+    package.loaded["hive.agents"] = {
+      activate = function(name, chat)
+        table.insert(activated_presets, name)
+        local def = registry.get(name)
+        if def and type(def.tools) == "table" then
+          for _, t in ipairs(def.tools) do
+            chat.tool_registry.in_use[t] = true
+          end
+        end
+        return true
+      end,
+      _save_original_opts = function() end,
+      _apply_agent_opts = function() end,
+    }
+
+    registry.sync({
+      custom_inherit = {
+        name = "custom_inherit",
+        description = "Custom inherit preset",
+        type = "subagent",
+        is_team = true,
+        tools = "inherit",
+        system_prompt = "Inherit safe parent tools",
+      },
+      custom_direct_excluded = {
+        name = "custom_direct_excluded",
+        description = "Custom direct excluded single tools preset",
+        type = "subagent",
+        is_team = true,
+        tools = {
+          "read_file",
+          "team",
+          "swarm",
+          "build_agent",
+          "propose_agents",
+          "enter_plan_mode",
+          "exit_plan_mode",
+          "ask_questions",
+        },
+        system_prompt = "Safe single tools only",
+      },
+      team_worker = {
+        name = "team_worker",
+        description = "Default worker fallback",
+        type = "subagent",
+        is_team = true,
+        tools = "inherit",
+        system_prompt = "Fallback worker",
+      },
+    })
+
+    local manager_bufnr = vim.api.nvim_create_buf(false, true)
+    local manager_chat = _G.make_mock_chat(manager_bufnr)
+    -- Parent chat uses read_file + mcp__pg + ALL excluded tools
+    for _, t in ipairs({
+      "read_file",
+      "mcp__pg",
+      "team",
+      "swarm",
+      "build_agent",
+      "propose_agents",
+      "enter_plan_mode",
+      "exit_plan_mode",
+      "ask_questions",
+    }) do
+      manager_chat.tool_registry.in_use[t] = true
+    end
+
+    local create_res = team_tool.cmds[1]({ chat = manager_chat }, {
+      command = "create",
+      name = "safe-presets-team",
+      members = {
+        { name = "inh", preset = "custom_inherit" },
+        { name = "dir", preset = "custom_direct_excluded" },
+      },
+    }, {})
+
+    local team = runtime_mod.TeamRuntime.get_active(manager_bufnr)
+    local inh_use = team and team.teammates.inh and team.teammates.inh.chat.tool_registry.in_use or {}
+    local dir_use = team and team.teammates.dir and team.teammates.dir.chat.tool_registry.in_use or {}
+
+    local forbidden_non_worker = {
+      "team",
+      "swarm",
+      "build_agent",
+      "propose_agents",
+      "enter_plan_mode",
+      "exit_plan_mode",
+      "ask_questions",
+    }
+
+    local function count_excluded(in_use)
+      local found = {}
+      for _, ex_name in ipairs(forbidden_non_worker) do
+        if in_use[ex_name] then table.insert(found, ex_name) end
+      end
+      return found
+    end
+
+    -- Also verify internal fallback to team_worker with tools = "inherit" does not crash
+    local fallback_member, fallback_err = nil, nil
+    if team then
+      fallback_member, fallback_err = team:add_member({
+        name = "fb",
+        role = "implementer",
+      })
+    end
+    local fb_use = team and team.teammates.fb and team.teammates.fb.chat.tool_registry.in_use or {}
+
+    local out = {
+      create_status = create_res.status,
+      create_data = create_res.data,
+      activated_presets = activated_presets,
+      inh_has_read = inh_use.read_file == true,
+      inh_has_mcp_pg = inh_use.mcp__pg == true,
+      inh_has_claim = inh_use.claim_task == true,
+      inh_excluded = count_excluded(inh_use),
+      dir_has_read = dir_use.read_file == true,
+      dir_has_claim = dir_use.claim_task == true,
+      dir_excluded = count_excluded(dir_use),
+      fb_ok = fallback_member ~= nil and fallback_err == nil,
+      fb_has_read = fb_use.read_file == true,
+      fb_excluded = count_excluded(fb_use),
+    }
+
+    if team then team:shutdown("done") end
+    return out
+  ]])
+
+  expect.equality(result.create_status, "success")
+  expect.equality(result.activated_presets, {})
+  expect.equality(result.inh_has_read, true)
+  expect.equality(result.inh_has_mcp_pg, true)
+  expect.equality(result.inh_has_claim, true)
+  expect.equality(result.inh_excluded, {})
+  expect.equality(result.dir_has_read, true)
+  expect.equality(result.dir_has_claim, true)
+  expect.equality(result.dir_excluded, {})
+  expect.equality(result.fb_ok, true)
+  expect.equality(result.fb_has_read, true)
+  expect.equality(result.fb_excluded, {})
+end
+
 return T

@@ -49,6 +49,11 @@ local TEAM_WORKER_TOOLS = {
   "unlock_file",
 }
 
+local TEAM_WORKER_TOOL_SET = {}
+for _, tool_name in ipairs(TEAM_WORKER_TOOLS) do
+  TEAM_WORKER_TOOL_SET[tool_name] = true
+end
+
 local STATUS_ICONS = {
   waiting = "○",
   idle = "✓",
@@ -221,24 +226,106 @@ local function group_has_excluded_tool(group_name, group_cfg, excluded_set)
   return false
 end
 
----@param tool_names string[]|nil
+---@param tool_names string[]|string|nil
 ---@param tools_config table
 ---@param excluded_set table<string, boolean>
 ---@return boolean
 local function has_unsafe_group(tool_names, tools_config, excluded_set)
+  if type(tool_names) ~= "table" then return false end
   local groups = type(tools_config.groups) == "table" and tools_config.groups or {}
-  for _, name in ipairs(tool_names or {}) do
+  for _, name in ipairs(tool_names) do
+    if excluded_set[name] and not TEAM_WORKER_TOOL_SET[name] then return true end
     local group_cfg = groups[name]
     if group_cfg and group_has_excluded_tool(name, group_cfg, excluded_set) then return true end
   end
   return false
 end
 
+---@param parent_chat table|nil
+---@param excluded_set table<string, boolean>
+---@return string[]
+local function resolve_inherited_tools(parent_chat, excluded_set)
+  local tools = {}
+  local seen = {}
+
+  local function collect(list)
+    if type(list) ~= "table" then return end
+    for _, name in ipairs(list) do
+      if type(name) == "string" and name ~= "" and not excluded_set[name] and not seen[name] then
+        seen[name] = true
+        table.insert(tools, name)
+      end
+    end
+  end
+
+  if parent_chat and parent_chat.tool_registry and type(parent_chat.tool_registry.in_use) == "table" then
+    local names = {}
+    for name, active in pairs(parent_chat.tool_registry.in_use) do
+      if active then table.insert(names, name) end
+    end
+    table.sort(names)
+    collect(names)
+  end
+
+  if #tools > 0 then return tools end
+
+  -- When parent chat has no active tools, fall back to safe tools from the `build` agent.
+  local ok_reg, registry = pcall(require, "hive.agents.registry")
+  local build_def = (ok_reg and type(registry.get) == "function") and registry.get("build") or nil
+  if build_def and type(build_def.tools) == "table" then collect(build_def.tools) end
+
+  return tools
+end
+
+---@param tools table|nil
+---@param overrides table<string, { config: table, force: boolean }>|nil
+local function apply_tools_config_overrides(tools, overrides)
+  if type(tools) ~= "table" or type(tools.tools_config) ~= "table" or type(overrides) ~= "table" then return end
+  for name, entry in pairs(overrides) do
+    if type(entry) == "table" and entry.config ~= nil then
+      if entry.force or tools.tools_config[name] == nil then tools.tools_config[name] = entry.config end
+    end
+  end
+end
+
+---@param chat table|nil
+---@param overrides table<string, { config: table, force: boolean }>|nil
+---@param tool_name string
+---@param tool_config table
+---@param force boolean
+local function record_tool_config_override(chat, overrides, tool_name, tool_config, force)
+  if type(overrides) == "table" then
+    overrides[tool_name] = {
+      config = tool_config,
+      force = force == true,
+    }
+  end
+  if chat and type(chat.tools) == "table" and type(chat.tools.tools_config) == "table" then
+    if force or chat.tools.tools_config[tool_name] == nil then chat.tools.tools_config[tool_name] = tool_config end
+  end
+end
+
+---@param chat table|nil
+---@param overrides table<string, { config: table, force: boolean }>
+local function install_tools_refresh_wrapper(chat, overrides)
+  if not chat or type(chat.tools) ~= "table" or type(chat.tools.refresh) ~= "function" then return end
+  if chat.tools._hive_team_refresh_wrapped then return end
+
+  local orig_refresh = chat.tools.refresh
+  chat.tools._hive_team_refresh_wrapped = true
+  chat.tools.refresh = function(tools_self, ...)
+    local result = orig_refresh(tools_self, ...)
+    apply_tools_config_overrides(tools_self, overrides)
+    return result ~= nil and result or tools_self
+  end
+end
+
 ---@param tool_name string
 ---@param tools_config table
----@return table|nil
+---@return table|nil config
+---@return boolean from_hive_tools
 local function resolve_single_tool_config(tool_name, tools_config)
-  if type(tools_config[tool_name]) == "table" then return tools_config[tool_name] end
+  if type(tools_config[tool_name]) == "table" then return tools_config[tool_name], false end
 
   local ok_ht, hive_tools = pcall(require, "hive.tools")
   if ok_ht and type(hive_tools) == "table" and type(hive_tools.get) == "function" then
@@ -251,18 +338,21 @@ local function resolve_single_tool_config(tool_name, tools_config)
         description = tool_def.schema and tool_def.schema["function"] and tool_def.schema["function"].description
           or "Hive tool",
         opts = {},
-      }
+      },
+        true
     end
   end
 
-  return nil
+  return nil, false
 end
 
 ---@param chat table
 ---@param tool_name string
 ---@param tool_config table
 ---@param visible boolean
-local function attach_single_tool(chat, tool_name, tool_config, visible)
+---@param overrides? table<string, { config: table, force: boolean }>
+---@param force_override? boolean
+local function attach_single_tool(chat, tool_name, tool_config, visible, overrides, force_override)
   local reg = chat.tool_registry
   if not reg then return end
 
@@ -274,14 +364,15 @@ local function attach_single_tool(chat, tool_name, tool_config, visible)
     end
   end
 
-  if chat.tools and type(chat.tools.tools_config) == "table" then chat.tools.tools_config[tool_name] = tool_config end
+  record_tool_config_override(chat, overrides, tool_name, tool_config, force_override == true)
 end
 
 ---@param chat table
 ---@param tool_names string[]|nil
 ---@param parent_chat table|nil
 ---@param excluded_set table<string, boolean>
-local function attach_tools_to_chat(chat, tool_names, parent_chat, excluded_set)
+---@param overrides? table<string, { config: table, force: boolean }>
+local function attach_tools_to_chat(chat, tool_names, parent_chat, excluded_set, overrides)
   if not chat or not chat.tool_registry or type(tool_names) ~= "table" or #tool_names == 0 then return end
 
   local reg = chat.tool_registry
@@ -302,11 +393,10 @@ local function attach_tools_to_chat(chat, tool_names, parent_chat, excluded_set)
             else
               reg:add_group(entry, tools_config)
             end
-            if chat.tools and type(chat.tools.tools_config) == "table" then
-              for _, member_name in ipairs(group_cfg.tools or {}) do
-                if type(member_name) == "string" and type(tools_config[member_name]) == "table" then
-                  chat.tools.tools_config[member_name] = tools_config[member_name]
-                end
+            for _, member_name in ipairs(group_cfg.tools or {}) do
+              if type(member_name) == "string" and not excluded_set[member_name] then
+                local cfg, from_hive = resolve_single_tool_config(member_name, tools_config)
+                if cfg then record_tool_config_override(chat, overrides, member_name, cfg, from_hive) end
               end
             end
           else
@@ -314,15 +404,15 @@ local function attach_tools_to_chat(chat, tool_names, parent_chat, excluded_set)
             -- or registry lacks add_group: expand safe members individually with visible = true.
             for _, member_name in ipairs(group_cfg.tools or {}) do
               if type(member_name) == "string" and not excluded_set[member_name] then
-                local cfg = resolve_single_tool_config(member_name, tools_config)
-                if cfg then attach_single_tool(chat, member_name, cfg, true) end
+                local cfg, from_hive = resolve_single_tool_config(member_name, tools_config)
+                if cfg then attach_single_tool(chat, member_name, cfg, true, overrides, from_hive) end
               end
             end
           end
         end
       else
-        local cfg = resolve_single_tool_config(entry, tools_config)
-        if cfg then attach_single_tool(chat, entry, cfg, true) end
+        local cfg, from_hive = resolve_single_tool_config(entry, tools_config)
+        if cfg then attach_single_tool(chat, entry, cfg, true, overrides, from_hive) end
       end
     end
   end
@@ -472,6 +562,9 @@ function TeammateRuntime.new(args)
 
   self.tools_used = 0
   self.current_tool = nil
+  self._tools_config_overrides = {}
+  self._last_completed = nil
+  self._on_completed_cb = nil
 
   return self
 end
@@ -565,7 +658,25 @@ function TeammateRuntime:create_chat(parent_chat)
 
   self.team.state:register_member_chat(self.name, self.bufnr)
 
+  -- Capture CodeCompanion v20.4.0 pre-reset status/error via on_completed
+  -- (Chat:finish() resets chat.status to "" before firing CodeCompanionChatDone).
+  if type(child_chat.add_callback) == "function" then
+    local teammate = self
+    self._on_completed_cb = function(_chat, payload)
+      teammate._last_completed = payload and { status = payload.status, error = payload.error } or nil
+    end
+    child_chat:add_callback("on_completed", self._on_completed_cb)
+  end
+
   return true, nil
+end
+
+function TeammateRuntime:_cleanup_chat_callbacks()
+  if self.chat and self._on_completed_cb and type(self.chat.remove_callback) == "function" then
+    pcall(self.chat.remove_callback, self.chat, "on_completed", self._on_completed_cb)
+  end
+  self._on_completed_cb = nil
+  self._last_completed = nil
 end
 
 function TeammateRuntime:_attach_worker_tools()
@@ -601,9 +712,7 @@ function TeammateRuntime:_attach_worker_tools()
         reg.schemas["<tool>" .. tool_name .. "</tool>"] = worker_tool.schema
       end
 
-      if self.chat.tools and type(self.chat.tools.tools_config) == "table" then
-        self.chat.tools.tools_config[tool_name] = tool_as_config
-      end
+      record_tool_config_override(self.chat, self._tools_config_overrides, tool_name, tool_as_config, true)
     end
   end
 end
@@ -616,32 +725,49 @@ function TeammateRuntime:_configure_chat()
   local ok_reg, registry = pcall(require, "hive.agents.registry")
   local preset_def = (ok_reg and self.preset and type(registry.get) == "function") and registry.get(self.preset) or nil
 
+  install_tools_refresh_wrapper(self.chat, self._tools_config_overrides)
+
   if self.blueprint then
     -- Immutable approved blueprint: apply base preset options ONLY (never preset's tools)
     -- and attach strictly the frozen blueprint tool list.
     apply_agent_chat_options(self.chat, preset_def)
-    attach_tools_to_chat(self.chat, self.tools, parent_chat, excluded_set)
+    attach_tools_to_chat(self.chat, self.tools, parent_chat, excluded_set, self._tools_config_overrides)
   elseif self.preset then
     local tools_config = resolve_tools_config(parent_chat)
-    local unsafe = self._has_custom_tools or has_unsafe_group(preset_def and preset_def.tools, tools_config, excluded_set)
+    local is_inherit = preset_def ~= nil and preset_def.tools == "inherit"
+    local unsafe = self._has_custom_tools
+      or is_inherit
+      or has_unsafe_group(preset_def and preset_def.tools, tools_config, excluded_set)
     if unsafe then
+      if is_inherit and not self._has_custom_tools and #self.tools == 0 then
+        self.tools = resolve_inherited_tools(parent_chat, excluded_set)
+      end
       apply_agent_chat_options(self.chat, preset_def)
-      attach_tools_to_chat(self.chat, self.tools, parent_chat, excluded_set)
+      attach_tools_to_chat(self.chat, self.tools, parent_chat, excluded_set, self._tools_config_overrides)
     else
       local ok_agents, agents_mod = pcall(require, "hive.agents")
       if ok_agents and type(agents_mod) == "table" and type(agents_mod.activate) == "function" then
         pcall(agents_mod.activate, self.preset, self.chat, { silent = true, parent_chat = parent_chat })
       end
-      attach_tools_to_chat(self.chat, self.tools, parent_chat, excluded_set)
+      attach_tools_to_chat(self.chat, self.tools, parent_chat, excluded_set, self._tools_config_overrides)
     end
   else
     if not self._has_custom_tools then
-      local ok_agents, agents_mod = pcall(require, "hive.agents")
-      if ok_agents and type(agents_mod) == "table" and type(agents_mod.activate) == "function" then
-        pcall(agents_mod.activate, "team_worker", self.chat, { silent = true, parent_chat = parent_chat })
+      local tools_config = resolve_tools_config(parent_chat)
+      local tw_def = (ok_reg and type(registry.get) == "function") and registry.get("team_worker") or nil
+      local tw_inherit = tw_def ~= nil and tw_def.tools == "inherit"
+      local tw_unsafe = tw_inherit or has_unsafe_group(tw_def and tw_def.tools, tools_config, excluded_set)
+      if tw_unsafe then
+        if tw_inherit and #self.tools == 0 then self.tools = resolve_inherited_tools(parent_chat, excluded_set) end
+        apply_agent_chat_options(self.chat, tw_def)
+      else
+        local ok_agents, agents_mod = pcall(require, "hive.agents")
+        if ok_agents and type(agents_mod) == "table" and type(agents_mod.activate) == "function" then
+          pcall(agents_mod.activate, "team_worker", self.chat, { silent = true, parent_chat = parent_chat })
+        end
       end
     end
-    attach_tools_to_chat(self.chat, self.tools, parent_chat, excluded_set)
+    attach_tools_to_chat(self.chat, self.tools, parent_chat, excluded_set, self._tools_config_overrides)
   end
 
   self:_attach_worker_tools()
@@ -713,6 +839,18 @@ function TeammateRuntime:setup_events()
       end,
     },
   })
+
+  if self.aug then
+    pcall(api.nvim_create_autocmd, "User", {
+      group = self.aug,
+      pattern = "CodeCompanionChatModel",
+      callback = function(event)
+        if event.data and event.data.bufnr == self.bufnr then
+          apply_tools_config_overrides(self.chat and self.chat.tools, self._tools_config_overrides)
+        end
+      end,
+    })
+  end
 end
 
 function TeammateRuntime:_stop_timeout_timer()
@@ -878,6 +1016,7 @@ function TeammateRuntime:_resume_from_pause()
   self.grace_deadline = nil
   self.stop_requested = false
   self._last_done_at = 0
+  self._last_completed = nil
   self.stall_resubmit_count = 0
   self.status = MEMBER_STATUS.RUNNING
   self.team.state:set_member_status(self.name, MEMBER_STATUS.RUNNING)
@@ -907,6 +1046,7 @@ function TeammateRuntime:on_request_started()
 
   -- A genuine new request started, so any subsequent ChatDone ends this new turn.
   self._last_done_at = 0
+  self._last_completed = nil
 
   if self.status == MEMBER_STATUS.WAITING or self.status == MEMBER_STATUS.IDLE then
     self.status = MEMBER_STATUS.RUNNING
@@ -964,6 +1104,7 @@ function TeammateRuntime:wake(args)
   self.wake_count = self.wake_count + 1
   self.stall_resubmit_count = 0
   if not self._in_on_chat_done then self._last_done_at = 0 end
+  self._last_completed = nil
 
   self.status = MEMBER_STATUS.RUNNING
   self.stop_requested = false
@@ -1000,6 +1141,7 @@ function TeammateRuntime:_stall_nudge(task)
     ),
   }, { visible = true })
 
+  self._last_completed = nil
   self:_reset_timeout_timer()
   self.team:_sync_status_board()
   self.chat:submit({ auto_submit = true })
@@ -1036,16 +1178,23 @@ function TeammateRuntime:on_chat_done()
   if self.status == MEMBER_STATUS.PAUSED then
     -- Absorb late ChatDone from interrupted turn without leaving paused state.
     self._last_done_at = now
+    self._last_completed = nil
     return
   end
 
+  local completed = self._last_completed
+  self._last_completed = nil
   self._last_done_at = now
   self._in_on_chat_done = true
 
   local ok, err = pcall(function()
-    local chat_errored = self.chat and self.chat.status == "error"
+    local chat_errored = (completed and (completed.status == "error" or (completed.error ~= nil and completed.error ~= "")))
+      or (self.chat and self.chat.status == "error")
     if chat_errored then
-      self:fail("Chat API error")
+      local fail_reason = (completed and type(completed.error) == "string" and completed.error ~= "")
+          and ("Chat API error: " .. completed.error)
+        or "Chat API error"
+      self:fail(fail_reason)
       return
     end
 
@@ -1106,6 +1255,7 @@ function TeammateRuntime:on_stopped()
   if self.stop_requested or self.team.state.status == TEAM_STATUS.SHUTTING_DOWN then
     self:_stop_timeout_timer()
     self:_stop_grace_timer()
+    self:_cleanup_chat_callbacks()
     self.in_grace = false
     self.grace_deadline = nil
     self.status = MEMBER_STATUS.STOPPED
@@ -1121,6 +1271,7 @@ function TeammateRuntime:on_closed()
   if self.stop_requested or self.team.state.status == TEAM_STATUS.SHUTTING_DOWN then
     self:_stop_timeout_timer()
     self:_stop_grace_timer()
+    self:_cleanup_chat_callbacks()
     self.in_grace = false
     self.grace_deadline = nil
     self.status = MEMBER_STATUS.STOPPED
@@ -1135,6 +1286,7 @@ function TeammateRuntime:stop(reason)
   self.stop_requested = true
   self:_stop_timeout_timer()
   self:_stop_grace_timer()
+  self:_cleanup_chat_callbacks()
   self.in_grace = false
   self.grace_deadline = nil
   subagent.lifecycle.cleanup_listeners(self.aug)
@@ -1441,6 +1593,9 @@ function TeamRuntime:add_member(definition)
       end
       resolved_tools = vim.deepcopy(definition._internal_tools)
       has_custom_tools = true
+    elseif preset_def.tools == "inherit" then
+      resolved_tools = resolve_inherited_tools(self.manager_chat, get_excluded_tools())
+      has_custom_tools = true
     else
       resolved_tools = type(preset_def.tools) == "table" and vim.deepcopy(preset_def.tools) or {}
     end
@@ -1467,7 +1622,14 @@ function TeamRuntime:add_member(definition)
       local fallback_def = (ok_reg and type(registry.get) == "function") and registry.get("team_worker") or nil
       if fallback_def then
         resolved_preset = "team_worker"
-        if not has_custom_tools then resolved_tools = vim.deepcopy(fallback_def.tools or {}) end
+        if not has_custom_tools then
+          if fallback_def.tools == "inherit" then
+            resolved_tools = resolve_inherited_tools(self.manager_chat, get_excluded_tools())
+            has_custom_tools = true
+          else
+            resolved_tools = type(fallback_def.tools) == "table" and vim.deepcopy(fallback_def.tools) or {}
+          end
+        end
         resolved_skills = vim.deepcopy(fallback_def.skills or {})
         resolved_prompt = type(fallback_def.system_prompt) == "function"
             and fallback_def.system_prompt(self.manager_chat)
@@ -2260,6 +2422,7 @@ function TeamRuntime:fail_member(member_name, reason)
 
   teammate:_stop_timeout_timer()
   teammate:_stop_grace_timer()
+  teammate:_cleanup_chat_callbacks()
   teammate.in_grace = false
   teammate.grace_deadline = nil
   teammate.current_tool = nil
