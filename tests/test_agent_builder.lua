@@ -20,6 +20,11 @@ local T = new_set({
         package.loaded["hive.builder.skills"] = nil
         package.loaded["hive.builder.catalog"] = nil
         package.loaded["hive.builder.blueprints"] = nil
+        package.loaded["hive.builder.approval_ui"] = nil
+        package.loaded["hive.builder.runner"] = nil
+        package.loaded["hive.builder"] = nil
+        package.loaded["hive.tools.build_agent"] = nil
+        package.loaded["hive.tools"] = nil
       ]])
     end,
     post_case = function()
@@ -687,6 +692,975 @@ T["builder_core"]["blueprints: enqueue -> approve freezes immutable bp_N, delive
   expect.equality(res.pending_c2_after, 0)
   expect.equality(res.reject_c2_after, false)
   expect.equality(res.errmsg, "")
+end
+
+T["builder_workflow"] = new_set()
+
+T["builder_workflow"]["build_agent returns immediately without blocking parent and never auto-opens approval UI"] = function()
+  local res = child.lua([[
+    package.loaded["codecompanion.utils.log"] = {
+      debug = function() end,
+      info = function() end,
+      warn = function() end,
+      error = function() end,
+      trace = function() end,
+    }
+
+    local tools_cfg = {
+      read_file = { description = "Read a file" },
+      edit_file = { description = "Edit a file" },
+      file_search = { description = "Search files" },
+      list_directory = { description = "List directory" },
+      grep_search = { description = "Grep search" },
+      opts = { approval_mode = "ask" },
+      groups = {},
+    }
+
+    package.loaded["codecompanion.config"] = {
+      constants = {
+        SYSTEM_ROLE = "system",
+        USER_ROLE = "user",
+        LLM_ROLE = "llm",
+      },
+      interactions = {
+        chat = {
+          keymaps = {},
+          tools = tools_cfg,
+        },
+        shared = { editor_context = { opts = {} } },
+      },
+    }
+
+    local spawned_chats = {}
+    local function make_chat(bufnr)
+      local added_single_tools = {}
+      local chat = {
+        bufnr = bufnr,
+        id = bufnr,
+        hidden = true,
+        status = "ready",
+        current_request = nil,
+        _compacting = false,
+        tool_orchestrator = nil,
+        submits = 0,
+        messages = {},
+        buf_messages = {},
+        context_items = {},
+        adapter = {
+          name = "openai",
+          type = "http",
+          schema = { model = { default = "gpt-5" } },
+        },
+        tools = {
+          refresh = function(self)
+            self.tools_config = tools_cfg
+            return self
+          end,
+        },
+        added_single_tools = added_single_tools,
+        add_message = function(self, data, opts)
+          table.insert(self.messages, { role = data.role, content = data.content, opts = opts })
+        end,
+        add_buf_message = function(self, data)
+          table.insert(self.buf_messages, data)
+        end,
+        remove_tagged_message = function() end,
+        submit = function(self)
+          self.submits = self.submits + 1
+        end,
+      }
+      chat.tool_registry = {
+        in_use = {},
+        schemas = {},
+        groups = {},
+        add_single_tool = function(self, name, opts)
+          self.in_use[name] = true
+          if opts and opts.config and type(opts.config.callback) == "function" then
+            local resolved = opts.config.callback()
+            if resolved and resolved.schema then self.schemas["<tool>" .. name .. "</tool>"] = resolved.schema end
+          end
+          table.insert(added_single_tools, { name = name, visible = opts and opts.visible })
+          return self
+        end,
+        add_group = function(self, name)
+          self.groups[name] = {}
+          return self
+        end,
+        add_tool_system_prompt = function() end,
+      }
+      return chat
+    end
+
+    local parent_bufnr = vim.api.nvim_create_buf(false, true)
+    local parent_chat = make_chat(parent_bufnr)
+    local chats_by_buf = { [parent_bufnr] = parent_chat }
+
+    package.loaded["codecompanion"] = {
+      chat = function()
+        local b = vim.api.nvim_create_buf(false, true)
+        local c = make_chat(b)
+        chats_by_buf[b] = c
+        table.insert(spawned_chats, c)
+        return c
+      end,
+      buf_get_chat = function(b)
+        return chats_by_buf[b]
+      end,
+    }
+    package.loaded["codecompanion.interactions.chat"] = {
+      buf_get_chat = function(b)
+        return chats_by_buf[b]
+      end,
+    }
+
+    -- Spy on notify_controller
+    local notify_calls = {}
+    package.loaded["hive.notify_controller"] = {
+      instance = function()
+        return {
+          notify = function(_self, status, message)
+            table.insert(notify_calls, { status = status, message = message })
+          end,
+        }
+      end,
+    }
+
+    -- Enable gts on parent so approval inheritance is verified on agent_builder child
+    local approval = require("hive.tools.subagent.approval")
+    local approvals_cc = require("codecompanion.interactions.chat.tools.approvals")
+    approvals_cc:set_mode(parent_bufnr, { mode = "yolo" })
+    approval.enable(parent_bufnr)
+
+    local approval_ui = require("hive.builder.approval_ui")
+    local open_calls = 0
+    local orig_open = approval_ui.open
+    approval_ui.open = function(...)
+      open_calls = open_calls + 1
+      return orig_open(...)
+    end
+
+    local blueprints = require("hive.builder.blueprints")
+    blueprints.clear_all()
+    local runner = require("hive.builder.runner")
+    local build_agent = require("hive.tools.build_agent")
+    local status_board = require("hive.tools.subagent.status_board")
+    local tools_hub = require("hive.tools")
+
+    local build_res = build_agent.cmds[1]({ chat = parent_chat }, {
+      requests = {
+        {
+          purpose = "Build Postgres migrations",
+          role = "pg_dev",
+          suggested_preset = "implementer",
+        },
+      },
+    }, { output_cb = function() end })
+
+    local child1 = spawned_chats[1]
+    local child1_approval_mode = child1 and approvals_cc:get_mode(child1.bufnr) or nil
+
+    local propose_tool = tools_hub.get("propose_agents")
+    local propose_res = propose_tool.cmds[1]({ chat = child1 }, {
+      agents = {
+        {
+          name = "pg_dev",
+          base_preset = "implementer",
+          role = "Database Migration Developer",
+          description = "Postgres migrations",
+          tools = { "read_file", "edit_file" },
+          skills = {},
+          system_prompt = "Write safe SQL migrations.",
+        },
+      },
+    }, {})
+
+    local pending_after_propose = blueprints.pending_count(parent_bufnr)
+    local board = status_board._boards[parent_bufnr]
+    local board_lines = {}
+    if board then
+      for _, p in ipairs(board.providers) do
+        if p.is_active() then
+          for _, line in ipairs(p.build_lines("⠋")) do
+            table.insert(board_lines, line)
+          end
+        end
+      end
+    end
+
+    -- Child finishes turn after propose_agents succeeded: must NOT deliver duplicate failure
+    vim.api.nvim_exec_autocmds("User", {
+      pattern = "CodeCompanionChatDone",
+      data = { bufnr = child1.bufnr },
+    })
+    vim.wait(20)
+    local parent_submits_after_clean_done = parent_chat.submits
+
+    -- Second job exits without calling propose_agents: MUST deliver error to parent_chat
+    local build_res_2 = build_agent.cmds[1]({ chat = parent_chat }, {
+      requests = {
+        {
+          purpose = "Broken run",
+          role = "broken_dev",
+        },
+      },
+    }, { output_cb = function() end })
+    local child2 = spawned_chats[2]
+    vim.api.nvim_exec_autocmds("User", {
+      pattern = "CodeCompanionChatDone",
+      data = { bufnr = child2.bufnr },
+    })
+    vim.wait(20)
+    local parent_submits_after_failed_done = parent_chat.submits
+    local failed_delivery_msg = parent_chat.messages[#parent_chat.messages]
+        and parent_chat.messages[#parent_chat.messages].content
+      or ""
+
+    local propose_visible = nil
+    for _, entry in ipairs(child1.added_single_tools) do
+      if entry.name == "propose_agents" then propose_visible = entry.visible end
+    end
+
+    local has_catalog_prompt = false
+    for _, msg in ipairs(child1.messages) do
+      if type(msg.content) == "string" and msg.content:find("<live_agent_catalog>", 1, true) then
+        has_catalog_prompt = true
+      end
+    end
+
+    return {
+      build_status = build_res and build_res.status or nil,
+      build_data = build_res and build_res.data or "",
+      build_status_2 = build_res_2 and build_res_2.status or nil,
+      open_calls = open_calls,
+      propose_status = propose_res and propose_res.status or nil,
+      pending_after_propose = pending_after_propose,
+      board_text = table.concat(board_lines, "\n"),
+      notify_calls = notify_calls,
+      propose_visible = propose_visible,
+      has_catalog_prompt = has_catalog_prompt,
+      child1_submits = child1.submits,
+      child1_approval_mode = child1_approval_mode,
+      parent_submits_after_clean_done = parent_submits_after_clean_done,
+      parent_submits_after_failed_done = parent_submits_after_failed_done,
+      failed_delivery_msg = failed_delivery_msg,
+      has_build_agent_registered = tools_hub.get("build_agent") ~= nil,
+      has_propose_agents_registered = tools_hub.get("propose_agents") ~= nil,
+    }
+  ]])
+
+  expect.equality(res.has_build_agent_registered, true)
+  expect.equality(res.has_propose_agents_registered, true)
+  expect.equality(res.build_status, "success")
+  expect.equality(res.build_data:find("build_", 1, true) ~= nil, true)
+  expect.equality(res.build_status_2, "success")
+  expect.equality(res.open_calls, 0)
+  expect.equality(res.propose_status, "success")
+  expect.equality(res.pending_after_propose, 1)
+  expect.equality(res.board_text:find("awaiting approval", 1, true) ~= nil, true)
+  expect.equality(#res.notify_calls, 1)
+  expect.equality(res.notify_calls[1].status, "approval")
+  expect.equality(res.propose_visible, true)
+  expect.equality(res.has_catalog_prompt, true)
+  expect.equality(res.child1_submits, 1)
+  expect.equality(res.child1_approval_mode, "yolo")
+  expect.equality(res.parent_submits_after_clean_done, 0)
+  expect.equality(res.parent_submits_after_failed_done, 1)
+  expect.equality(res.failed_delivery_msg:find("propose_agents", 1, true) ~= nil, true)
+end
+
+T["builder_workflow"]["propose_agents rejects invalid tools and lets builder self-correct before enqueueing"] = function()
+  local res = child.lua([[
+    package.loaded["codecompanion.utils.log"] = {
+      debug = function() end,
+      info = function() end,
+      warn = function() end,
+      error = function() end,
+      trace = function() end,
+    }
+
+    local tools_cfg = {
+      read_file = { description = "Read a file" },
+      edit_file = { description = "Edit a file" },
+      team = { description = "Team manager" },
+      groups = {},
+    }
+
+    package.loaded["codecompanion.config"] = {
+      constants = { SYSTEM_ROLE = "system", USER_ROLE = "user", LLM_ROLE = "llm" },
+      interactions = { chat = { tools = tools_cfg } },
+    }
+
+    local spawned = {}
+    local function make_chat(bufnr)
+      return {
+        bufnr = bufnr,
+        hidden = true,
+        status = "ready",
+        submits = 0,
+        messages = {},
+        buf_messages = {},
+        context_items = {},
+        adapter = { name = "openai", type = "http", schema = { model = { default = "gpt-5" } } },
+        tools = {
+          refresh = function(self)
+            self.tools_config = tools_cfg
+            return self
+          end,
+        },
+        tool_registry = {
+          in_use = {},
+          schemas = {},
+          add_single_tool = function(self, name) self.in_use[name] = true return self end,
+          add_group = function() end,
+          add_tool_system_prompt = function() end,
+        },
+        add_message = function(self, data) table.insert(self.messages, data) end,
+        add_buf_message = function() end,
+        remove_tagged_message = function() end,
+        submit = function(self) self.submits = self.submits + 1 end,
+      }
+    end
+
+    local parent_bufnr = vim.api.nvim_create_buf(false, true)
+    local parent_chat = make_chat(parent_bufnr)
+    local chats = { [parent_bufnr] = parent_chat }
+
+    package.loaded["codecompanion"] = {
+      chat = function()
+        local b = vim.api.nvim_create_buf(false, true)
+        local c = make_chat(b)
+        chats[b] = c
+        table.insert(spawned, c)
+        return c
+      end,
+      buf_get_chat = function(b) return chats[b] end,
+    }
+    package.loaded["codecompanion.interactions.chat"] = {
+      buf_get_chat = function(b) return chats[b] end,
+    }
+
+    local blueprints = require("hive.builder.blueprints")
+    blueprints.clear_all()
+    local runner = require("hive.builder.runner")
+
+    local job = runner.start(parent_chat, {
+      { purpose = "Handle migrations", role = "pg_dev" },
+    })
+    local builder_chat = spawned[1]
+    local propose = runner.get_propose_tool()
+
+    local err_unknown = propose.cmds[1]({ chat = builder_chat }, {
+      agents = {
+        {
+          name = "pg_dev",
+          base_preset = "implementer",
+          role = "DB Dev",
+          tools = { "read_file", "fake_tool" },
+          skills = {},
+          system_prompt = "Do DB.",
+        },
+      },
+    }, {})
+    local pending_after_1 = blueprints.pending_count(parent_bufnr)
+
+    local err_forbidden = propose.cmds[1]({ chat = builder_chat }, {
+      agents = {
+        {
+          name = "pg_dev",
+          base_preset = "implementer",
+          role = "DB Dev",
+          tools = { "read_file", "team" },
+          skills = {},
+          system_prompt = "Do DB.",
+        },
+      },
+    }, {})
+    local pending_after_2 = blueprints.pending_count(parent_bufnr)
+
+    local ok_res = propose.cmds[1]({ chat = builder_chat }, {
+      agents = {
+        {
+          name = "pg_dev",
+          base_preset = "implementer",
+          role = "DB Dev",
+          tools = { "read_file", "edit_file" },
+          skills = {},
+          system_prompt = "Do DB.",
+        },
+      },
+    }, {})
+    local pending_after_3 = blueprints.pending_count(parent_bufnr)
+
+    return {
+      job_id = job and job.job_id or nil,
+      err_unknown = err_unknown,
+      pending_after_1 = pending_after_1,
+      err_forbidden = err_forbidden,
+      pending_after_2 = pending_after_2,
+      ok_res = ok_res,
+      pending_after_3 = pending_after_3,
+    }
+  ]])
+
+  expect.equality(type(res.job_id), "string")
+  expect.equality(res.err_unknown.status, "error")
+  expect.equality(res.err_unknown.data:find("fake_tool", 1, true) ~= nil, true)
+  expect.equality(res.pending_after_1, 0)
+  expect.equality(res.err_forbidden.status, "error")
+  expect.equality(res.err_forbidden.data:find("team", 1, true) ~= nil, true)
+  expect.equality(res.pending_after_2, 0)
+  expect.equality(res.ok_res.status, "success")
+  expect.equality(res.pending_after_3, 1)
+end
+
+T["builder_workflow"]["approval_ui snacks.picker toggles tools, overrides model, and handles partial approve + defer + later reject"] = function()
+  local res = child.lua([[
+    package.loaded["codecompanion.utils.log"] = {
+      debug = function() end,
+      info = function() end,
+      warn = function() end,
+      error = function() end,
+      trace = function() end,
+    }
+    package.loaded["codecompanion.config"] = {
+      constants = { SYSTEM_ROLE = "system", USER_ROLE = "user", LLM_ROLE = "llm" },
+      interactions = { chat = { tools = { groups = {} } } },
+    }
+    package.loaded["hive.utils.notify"] = function() end
+
+    local raw_skills = {
+      tdd = {
+        name = function() return "tdd" end,
+        description = function() return "TDD workflow" end,
+        read_content = function() return "TDD" end,
+        opts = { scripts_require_approval = true },
+      },
+    }
+    package.loaded["codecompanion._extensions.agentskills"] = {
+      get_skills = function() return raw_skills end,
+      get_skill = function(name) return raw_skills[name] end,
+    }
+
+    package.loaded["codecompanion.adapters.ui"] = {
+      get_adapters_list = function() return { "openai" } end,
+      list_http_models = function() return { { id = "gpt-5" }, { id = "gpt-5-mini" } } end,
+    }
+    package.loaded["codecompanion.adapters"] = {
+      resolve = function(_name, opts)
+        local m = opts and opts.model or "gpt-5"
+        return {
+          name = "openai",
+          type = "http",
+          schema = {
+            model = { default = m },
+            ["reasoning.effort"] = {
+              enabled = function() return true end,
+              choices = { "high", "medium", "low" },
+            },
+          },
+        }
+      end,
+    }
+
+    local bufnr = vim.api.nvim_create_buf(false, true)
+    local chat = {
+      bufnr = bufnr,
+      current_request = nil,
+      _compacting = false,
+      tool_orchestrator = nil,
+      submits = 0,
+      buf_messages = {},
+      messages = {},
+      adapter = { name = "openai", schema = { model = { default = "gpt-5" } } },
+      tools = {
+        refresh = function(self)
+          self.tools_config = {
+            read_file = { description = "Read a file" },
+            edit_file = { description = "Edit a file" },
+            run_command = { description = "Run command" },
+            delete_file = { description = "Delete file" },
+            load_skill_file = { description = "Load skill file", visible = false },
+            run_skill_script = { description = "Run skill script", visible = false },
+            postgres_query = { description = "Run SQL", opts = { _mcp_info = { server = "postgres" } } },
+            groups = {
+              postgres = { description = "Postgres MCP", tools = { "postgres_query" } },
+            },
+          }
+          return self
+        end,
+      },
+      add_buf_message = function(self, d) table.insert(self.buf_messages, d) end,
+      add_message = function(self, d) table.insert(self.messages, d) end,
+      submit = function(self) self.submits = self.submits + 1 end,
+    }
+    package.loaded["codecompanion.interactions.chat"] = {
+      buf_get_chat = function(b) if b == bufnr then return chat end end,
+    }
+
+    local winbar_refreshes = 0
+    package.loaded["hive.agents.navigation"] = {
+      refresh_winbar = function(b)
+        if b == bufnr then winbar_refreshes = winbar_refreshes + 1 end
+      end,
+    }
+
+    local render_now_calls = 0
+    local status_board = require("hive.tools.subagent.status_board")
+    local orig_render_now = status_board.render_now
+    status_board.render_now = function(b)
+      if b == bufnr then render_now_calls = render_now_calls + 1 end
+      return orig_render_now(b)
+    end
+
+    local captured_picks = {}
+    local function make_mock_picker()
+      return {
+        _selected = {},
+        _current = nil,
+        closed = false,
+        refreshes = 0,
+        selected = function(self) return self._selected end,
+        current = function(self) return self._current end,
+        refresh = function(self) self.refreshes = self.refreshes + 1 end,
+        close = function(self) self.closed = true end,
+      }
+    end
+    package.loaded["snacks"] = {
+      picker = {
+        util = { align = function(s, w) return s .. string.rep(" ", math.max(0, w - #s)) end },
+        pick = function(opts)
+          local mp = make_mock_picker()
+          table.insert(captured_picks, { opts = opts, picker = mp })
+          return mp
+        end,
+      },
+    }
+
+    local catalog = require("hive.builder.catalog")
+    local blueprints = require("hive.builder.blueprints")
+    local approval_ui = require("hive.builder.approval_ui")
+    blueprints.clear_all()
+
+    local snap = catalog.build_snapshot(chat)
+    blueprints.enqueue_batch(chat, {
+      {
+        name = "pg_dev",
+        role = "Database Migration Developer",
+        description = "Builds Postgres migrations",
+        base_preset = "implementer",
+        tools = { "read_file", "edit_file", "run_command" },
+        skills = {},
+        system_prompt = "Write migrations carefully.",
+      },
+      {
+        name = "extra_reviewer",
+        role = "Extra Reviewer",
+        description = "Optional reviewer",
+        base_preset = "validator",
+        tools = { "read_file" },
+        skills = {},
+        system_prompt = "Review migrations.",
+      },
+    }, snap)
+
+    approval_ui.open(chat)
+
+    local pick1 = captured_picks[#captured_picks]
+    local initial_items = pick1.opts.finder()
+    local formatted_rows = {}
+    for _, it in ipairs(initial_items) do
+      local chunks = pick1.opts.format(it)
+      local parts = {}
+      for _, c in ipairs(chunks) do table.insert(parts, c[1]) end
+      table.insert(formatted_rows, { name = it.name, checked = it.checked, text = table.concat(parts, "") })
+    end
+
+    -- Capture preview content
+    local preview_lines
+    pick1.opts.preview({
+      item = initial_items[1],
+      preview = {
+        reset = function() end,
+        set_lines = function(_, l) preview_lines = l end,
+        highlight = function() end,
+      },
+    })
+
+    -- Toggle skill "tdd" ON via `s` (auto-checks load_skill_file, never run_skill_script)
+    pick1.opts.actions.toggle_skills(pick1.picker)
+    local skills_pick = captured_picks[#captured_picks]
+    local skill_items = skills_pick.opts.finder()
+    skills_pick.opts.actions.toggle_skill(skills_pick.picker, skill_items[1])
+    skills_pick.opts.actions.done(skills_pick.picker)
+
+    -- Override model via `m` -> openai / gpt-5-mini / low
+    local pick_after_skill = captured_picks[#captured_picks]
+    vim.ui.select = function(choices, _opts, cb)
+      for _, c in ipairs(choices) do
+        local label = type(c) == "table" and c.id or tostring(c)
+        if label == "openai" or label == "gpt-5-mini" or label == "low" then
+          cb(c)
+          return
+        end
+      end
+      cb(choices[1])
+    end
+    pick_after_skill.opts.actions.override_model(pick_after_skill.picker)
+
+    -- Toggle run_command OFF, then approve blueprint 1
+    local pick_after_model = captured_picks[#captured_picks]
+    local preview_after_edits
+    pick_after_model.opts.preview({
+      item = pick_after_model.opts.finder()[1],
+      preview = {
+        reset = function() end,
+        set_lines = function(_, l) preview_after_edits = l end,
+        highlight = function() end,
+      },
+    })
+    pick_after_model.opts.actions.toggle_tool(pick_after_model.picker, { name = "run_command" })
+    pick_after_model.opts.actions.approve(pick_after_model.picker)
+
+    -- Blueprint 2 picker opened automatically -> press `q` (defer)
+    local pick2 = captured_picks[#captured_picks]
+    pick2.opts.actions.defer(pick2.picker)
+
+    local submits_after_defer = chat.submits
+    local pending_after_defer = blueprints.pending_count(bufnr)
+    local approved_mid = blueprints.list_approved(bufnr)
+
+    -- Re-open ]c and reject blueprint 2 with reason "not needed"
+    approval_ui.open(chat)
+    local pick2_reopened = captured_picks[#captured_picks]
+    vim.ui.input = function(_opts, cb)
+      cb("not needed")
+    end
+    pick2_reopened.opts.actions.reject(pick2_reopened.picker)
+
+    local submits_after_reject = chat.submits
+    local pending_after_reject = blueprints.pending_count(bufnr)
+    local delivery_msg = chat.messages[1] and chat.messages[1].content or ""
+
+    local list_keys = pick1.opts.win and pick1.opts.win.list and pick1.opts.win.list.keys or {}
+    return {
+      focus = pick1.opts.focus,
+      title = pick1.opts.title,
+      has_space = list_keys["<Space>"] ~= nil,
+      has_tab = list_keys["<Tab>"] ~= nil,
+      has_s = list_keys["s"] ~= nil,
+      has_m = list_keys["m"] ~= nil,
+      has_cr = list_keys["<CR>"] ~= nil,
+      has_a = list_keys["a"] ~= nil,
+      has_x = list_keys["x"] ~= nil,
+      has_R = list_keys["R"] ~= nil,
+      has_q = list_keys["q"] ~= nil,
+      has_esc = list_keys["<Esc>"] ~= nil,
+      formatted_rows = formatted_rows,
+      preview_text = table.concat(preview_lines or {}, "\n"),
+      preview_after_edits = table.concat(preview_after_edits or {}, "\n"),
+      submits_after_defer = submits_after_defer,
+      pending_after_defer = pending_after_defer,
+      bp1 = approved_mid[1],
+      submits_after_reject = submits_after_reject,
+      pending_after_reject = pending_after_reject,
+      delivery_msg = delivery_msg,
+      winbar_refreshes = winbar_refreshes,
+      render_now_calls = render_now_calls,
+    }
+  ]])
+
+  expect.equality(res.focus, "list")
+  expect.equality(res.title:find("pg_dev", 1, true) ~= nil, true)
+  expect.equality(res.has_space, true)
+  expect.equality(res.has_tab, true)
+  expect.equality(res.has_s, true)
+  expect.equality(res.has_m, true)
+  expect.equality(res.has_cr, true)
+  expect.equality(res.has_a, true)
+  expect.equality(res.has_x, true)
+  expect.equality(res.has_R, true)
+  expect.equality(res.has_q, true)
+  expect.equality(res.has_esc, true)
+
+  -- Proposed tools sorted first and checked, remaining catalog tools below unchecked
+  expect.equality(res.formatted_rows[1].checked, true)
+  expect.equality(res.formatted_rows[2].checked, true)
+  expect.equality(res.formatted_rows[3].checked, true)
+  expect.equality(res.formatted_rows[#res.formatted_rows].checked, false)
+
+  local rows_blob = {}
+  for _, r in ipairs(res.formatted_rows) do table.insert(rows_blob, r.text) end
+  local joined_rows = table.concat(rows_blob, "\n")
+  expect.equality(joined_rows:find("[shell]", 1, true) ~= nil, true)
+  expect.equality(joined_rows:find("[danger]", 1, true) ~= nil, true)
+  expect.equality(joined_rows:find("[mcp]", 1, true) ~= nil, true)
+  expect.equality(joined_rows:find("[skills]", 1, true) ~= nil, true)
+
+  expect.equality(res.preview_text:find("Write migrations carefully.", 1, true) ~= nil, true)
+  expect.equality(res.preview_after_edits:find("tdd", 1, true) ~= nil, true)
+  expect.equality(res.preview_after_edits:find("gpt-5-mini", 1, true) ~= nil, true)
+
+  expect.equality(res.submits_after_defer, 0)
+  expect.equality(res.pending_after_defer, 1)
+  expect.equality(res.bp1.id, "bp_1")
+  expect.equality(vim.tbl_contains(res.bp1.tools, "run_command"), false)
+  expect.equality(vim.tbl_contains(res.bp1.tools, "load_skill_file"), true)
+  expect.equality(vim.tbl_contains(res.bp1.tools, "run_skill_script"), false)
+  expect.equality(res.bp1.skills, { "tdd" })
+  expect.equality(res.bp1.model_spec, { adapter = "openai", model = "gpt-5-mini", reasoning_effort = "low" })
+
+  expect.equality(res.submits_after_reject, 1)
+  expect.equality(res.pending_after_reject, 0)
+  expect.equality(res.delivery_msg:find("bp_1", 1, true) ~= nil, true)
+  expect.equality(res.delivery_msg:find("run_command", 1, true) == nil, true)
+  expect.equality(res.delivery_msg:find("not needed", 1, true) ~= nil, true)
+  expect.equality(res.winbar_refreshes >= 2, true)
+  expect.equality(res.render_now_calls >= 2, true)
+end
+
+T["builder_workflow"]["approval_ui falls back to vim.ui.select when snacks is absent"] = function()
+  local res = child.lua([[
+    package.loaded["codecompanion.utils.log"] = {
+      debug = function() end,
+      info = function() end,
+      warn = function() end,
+      error = function() end,
+      trace = function() end,
+    }
+    package.loaded["codecompanion.config"] = {
+      constants = { SYSTEM_ROLE = "system", USER_ROLE = "user", LLM_ROLE = "llm" },
+      interactions = { chat = { tools = { groups = {} } } },
+    }
+    package.loaded["hive.utils.notify"] = function() end
+    package.loaded["snacks"] = nil
+    package.preload["snacks"] = function()
+      error("snacks not installed")
+    end
+
+    local bufnr = vim.api.nvim_create_buf(false, true)
+    local chat = {
+      bufnr = bufnr,
+      current_request = nil,
+      _compacting = false,
+      tool_orchestrator = nil,
+      submits = 0,
+      buf_messages = {},
+      messages = {},
+      adapter = { name = "openai", schema = { model = { default = "gpt-5" } } },
+      tools = {
+        refresh = function(self)
+          self.tools_config = { read_file = { description = "Read" }, groups = {} }
+          return self
+        end,
+      },
+      add_buf_message = function(self, d) table.insert(self.buf_messages, d) end,
+      add_message = function(self, d) table.insert(self.messages, d) end,
+      submit = function(self) self.submits = self.submits + 1 end,
+    }
+    package.loaded["codecompanion.interactions.chat"] = {
+      buf_get_chat = function(b) if b == bufnr then return chat end end,
+    }
+
+    local catalog = require("hive.builder.catalog")
+    local blueprints = require("hive.builder.blueprints")
+    local approval_ui = require("hive.builder.approval_ui")
+    blueprints.clear_all()
+
+    local snap = catalog.build_snapshot(chat)
+    blueprints.enqueue_batch(chat, {
+      {
+        name = "fallback_worker",
+        role = "Worker",
+        base_preset = "implementer",
+        tools = { "read_file" },
+        skills = {},
+        system_prompt = "Work.",
+      },
+    }, snap)
+
+    local seen_labels = {}
+    vim.ui.select = function(items, _opts, cb)
+      for _, it in ipairs(items) do
+        local label = type(it) == "table" and it.label or tostring(it)
+        table.insert(seen_labels, label)
+        if label == "Approve as proposed" then
+          cb(it)
+          return
+        end
+      end
+      cb(nil)
+    end
+
+    approval_ui.open(chat)
+
+    return {
+      seen_labels = seen_labels,
+      pending_after = blueprints.pending_count(bufnr),
+      approved = blueprints.list_approved(bufnr),
+      submits = chat.submits,
+      delivery_msg = chat.messages[1] and chat.messages[1].content or "",
+    }
+  ]])
+
+  expect.equality(vim.tbl_contains(res.seen_labels, "Approve as proposed"), true)
+  expect.equality(res.pending_after, 0)
+  expect.equality(#res.approved, 1)
+  expect.equality(res.approved[1].id, "bp_1")
+  expect.equality(res.submits, 1)
+  expect.equality(res.delivery_msg:find("bp_1", 1, true) ~= nil, true)
+end
+
+T["builder_workflow"]["build_agent.build_schema(false, ...) emits valid schema without empty enum and rejects runtime calls when agent_builder is disabled in gm"] = function()
+  local res = child.lua([[
+    package.loaded["codecompanion.utils.log"] = {
+      debug = function() end,
+      info = function() end,
+      warn = function() end,
+      error = function() end,
+      trace = function() end,
+    }
+    package.loaded["codecompanion.config"] = {
+      constants = { SYSTEM_ROLE = "system", USER_ROLE = "user", LLM_ROLE = "llm" },
+      interactions = { chat = { tools = { groups = {} } } },
+    }
+
+    local function has_empty_enum(tbl)
+      if type(tbl) ~= "table" then return false end
+      if type(tbl.enum) == "table" and #tbl.enum == 0 then return true end
+      for _, v in pairs(tbl) do
+        if type(v) == "table" and has_empty_enum(v) then return true end
+      end
+      return false
+    end
+
+    local build_agent = require("hive.tools.build_agent")
+    local chat_config = require("hive.agents.chat_config")
+    chat_config.clear_all()
+
+    local schema_disabled = build_agent.build_schema(false, {})
+    local schema_empty_presets = build_agent.build_schema(true, {})
+    local schema_with_presets = build_agent.build_schema(true, { "implementer", "tester" })
+
+    local bufnr = vim.api.nvim_create_buf(false, true)
+    local chat = { bufnr = bufnr }
+    chat_config.toggle_agent(bufnr, "agent_builder")
+
+    local runtime_res = build_agent.cmds[1]({ chat = chat }, {
+      requests = {
+        { purpose = "Build DB specialist", role = "pg_dev" },
+      },
+    }, {})
+
+    local preset_prop = schema_with_presets["function"].parameters.properties.requests.items.properties.suggested_preset
+    return {
+      empty_enum_disabled = has_empty_enum(schema_disabled),
+      empty_enum_empty_presets = has_empty_enum(schema_empty_presets),
+      empty_enum_with_presets = has_empty_enum(schema_with_presets),
+      preset_enum = preset_prop and preset_prop.enum or nil,
+      disabled_desc = schema_disabled["function"].description,
+      runtime_res = runtime_res,
+    }
+  ]])
+
+  expect.equality(res.empty_enum_disabled, false)
+  expect.equality(res.empty_enum_empty_presets, false)
+  expect.equality(res.empty_enum_with_presets, false)
+  expect.equality(res.preset_enum, { "implementer", "tester" })
+  expect.equality(res.disabled_desc:lower():find("disabled", 1, true) ~= nil, true)
+  expect.equality(res.runtime_res.status, "error")
+  expect.equality(res.runtime_res.data:lower():find("disabled", 1, true) ~= nil, true)
+end
+
+T["builder_workflow"]["hive.builder facade handles setup() safely and delegates open_approval, pending_count, and clear"] = function()
+  local res = child.lua([[
+    package.loaded["codecompanion.utils.log"] = {
+      debug = function() end,
+      info = function() end,
+      warn = function() end,
+      error = function() end,
+      trace = function() end,
+    }
+    package.loaded["codecompanion.config"] = {
+      constants = { SYSTEM_ROLE = "system", USER_ROLE = "user", LLM_ROLE = "llm" },
+      interactions = {
+        chat = {
+          keymaps = {},
+          tools = { groups = {} },
+        },
+      },
+    }
+    package.loaded["hive.utils.notify"] = function() end
+
+    local hive_config = require("hive.config")
+    hive_config.setup({})
+
+    local builder = require("hive.builder")
+    -- Without approve_blueprints in config.lua yet: setup() is a safe no-op
+    builder.setup()
+    local keymap_before = package.loaded["codecompanion.config"].interactions.chat.keymaps.approve_blueprints
+
+    -- When approve_blueprints is configured: setup() registers chat keymap
+    hive_config.setup({
+      agents = {
+        keymap = {
+          approve_blueprints = { modes = { n = "]c" }, desc = "Review pending agent blueprints" },
+        },
+      },
+    })
+    builder.setup()
+    local keymap_after = package.loaded["codecompanion.config"].interactions.chat.keymaps.approve_blueprints
+
+    local bufnr = vim.api.nvim_create_buf(false, true)
+    local chat = {
+      bufnr = bufnr,
+      submits = 0,
+      buf_messages = {},
+      messages = {},
+      adapter = { name = "openai", schema = { model = { default = "gpt-5" } } },
+      tools = {
+        refresh = function(self)
+          self.tools_config = { read_file = { description = "Read" }, groups = {} }
+          return self
+        end,
+      },
+      add_buf_message = function() end,
+      add_message = function() end,
+      submit = function(self) self.submits = self.submits + 1 end,
+    }
+
+    local catalog = require("hive.builder.catalog")
+    local blueprints = require("hive.builder.blueprints")
+    builder.clear_all()
+    local snap = catalog.build_snapshot(chat)
+    blueprints.enqueue_batch(chat, {
+      {
+        name = "facade_worker",
+        role = "Worker",
+        base_preset = "implementer",
+        tools = { "read_file" },
+        skills = {},
+        system_prompt = "Work.",
+      },
+    }, snap)
+
+    local pending_before = builder.pending_count(bufnr)
+    builder.clear(bufnr)
+    local pending_after = builder.pending_count(bufnr)
+
+    return {
+      keymap_before = keymap_before,
+      keymap_modes = keymap_after and keymap_after.modes or nil,
+      has_callback = keymap_after and type(keymap_after.callback) == "function" or false,
+      pending_before = pending_before,
+      pending_after = pending_after,
+    }
+  ]])
+
+  expect.equality(res.keymap_before == nil or res.keymap_before == vim.NIL, true)
+  expect.equality(res.keymap_modes, { n = "]c" })
+  expect.equality(res.has_callback, true)
+  expect.equality(res.pending_before, 1)
+  expect.equality(res.pending_after, 0)
 end
 
 return T

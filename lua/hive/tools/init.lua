@@ -25,6 +25,12 @@ M.tools = {
   team = function()
     return (require("hive.tools.team"))
   end,
+  build_agent = function()
+    return (require("hive.tools.build_agent"))
+  end,
+  propose_agents = function()
+    return require("hive.builder.runner").get_propose_tool()
+  end,
   enter_plan_mode = function()
     local plan = require("hive.tools.plan")
     return plan.get("enter_plan_mode")
