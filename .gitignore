@@ -2,6 +2,8 @@ deps/
 bugs/
 PRIVATE_PLANNING/
 .hive/
+.worktrees/
+.superpowers/
 
 # Docs
 node_modules/
