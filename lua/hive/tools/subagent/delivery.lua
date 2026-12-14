@@ -34,6 +34,15 @@ local pending_results = {}
 
 M._pending = pending_results
 
+---Whether the user is currently typing (Insert, Replace, or Select mode) in `bufnr`.
+---@param bufnr number
+---@return boolean
+local function user_is_typing_in(bufnr)
+  if api.nvim_get_current_buf() ~= bufnr then return false end
+  local mode = (api.nvim_get_mode() or {}).mode or ""
+  return mode:match("^[iRsS]") ~= nil
+end
+
 ---Whether a parent chat is free to be woken up for a delivery.
 ---@param chat table
 ---@return boolean
@@ -44,14 +53,22 @@ local function chat_is_idle(chat)
   -- A live tool orchestrator (even with an empty queue) will auto-submit the
   -- chat right after the current batch ends, so delivering now would race it.
   if chat.tool_orchestrator ~= nil then return false end
+  if user_is_typing_in(chat.bufnr) then return false end
   return true
 end
+
+local arm_insert_leave
 
 ---Deliver the next pending result to an idle parent chat.
 ---@param chat table
 ---@return nil
 local function deliver_next(chat)
-  if not chat_is_idle(chat) then return end
+  if not chat_is_idle(chat) then
+    if chat and chat.bufnr and pending_results[chat] and api.nvim_buf_is_valid(chat.bufnr) and user_is_typing_in(chat.bufnr) then
+      arm_insert_leave(chat)
+    end
+    return
+  end
   local queue = pending_results[chat]
   local item = queue and queue[1] or nil
   if not item then return end
@@ -71,6 +88,52 @@ local function deliver_next(chat)
   chat:submit({ auto_submit = true })
 
   log:info("Delivered subagent result for %s to parent chat", item.id)
+end
+
+---Schedule delivery for `chat` if its buffer is still valid and owns `chat`.
+---@param chat table
+local function schedule_deliver_if_current(chat)
+  vim.schedule(function()
+    if not api.nvim_buf_is_valid(chat.bufnr) then return end
+    -- Make sure the chat object is still the registered one for this
+    -- buffer before we touch it.
+    local Chat = require("codecompanion.interactions.chat")
+    local current = Chat.buf_get_chat(chat.bufnr)
+    if current ~= chat then return end
+    deliver_next(current)
+  end)
+end
+
+---Ensure a one-shot InsertLeave autocmd is armed in `HiveTaskDelivery:<bufnr>`
+---so pending results flush once the user leaves Insert/Replace/Select mode.
+---@param chat table
+---@param aug? number
+arm_insert_leave = function(chat, aug)
+  if not chat or not chat.bufnr or not api.nvim_buf_is_valid(chat.bufnr) then return end
+  local group_name = "HiveTaskDelivery:" .. chat.bufnr
+  local ok_existing, existing = pcall(api.nvim_get_autocmds, {
+    group = aug or group_name,
+    event = "InsertLeave",
+    buffer = chat.bufnr,
+  })
+  if ok_existing and existing and #existing > 0 then return end
+
+  local target_group = aug
+  if not target_group then
+    local ok_aug, resolved = pcall(api.nvim_create_augroup, group_name, { clear = false })
+    if not ok_aug or not resolved then return end
+    target_group = resolved
+  end
+
+  pcall(api.nvim_create_autocmd, "InsertLeave", {
+    group = target_group,
+    buffer = chat.bufnr,
+    once = true,
+    callback = function()
+      if not pending_results[chat] then return end
+      schedule_deliver_if_current(chat)
+    end,
+  })
 end
 
 ---Enqueue a completed subagent result and deliver it on the parent chat's
@@ -130,17 +193,10 @@ function M.request_delivery(chat, id, result, is_error, opts)
       pattern = "CodeCompanionChatDone",
       callback = function(ev)
         if not ev.data or ev.data.bufnr ~= chat.bufnr then return end
-        vim.schedule(function()
-          if not api.nvim_buf_is_valid(chat.bufnr) then return end
-          -- Make sure the chat object is still the registered one for this
-          -- buffer before we touch it.
-          local Chat = require("codecompanion.interactions.chat")
-          local current = Chat.buf_get_chat(chat.bufnr)
-          if current ~= chat then return end
-          deliver_next(current)
-        end)
+        schedule_deliver_if_current(chat)
       end,
     })
+    if user_is_typing_in(chat.bufnr) then arm_insert_leave(chat, aug) end
   else
     log:warn(
       "Could not arm the delivery listener for %s (%s); delivering only when the parent is idle via the queue",

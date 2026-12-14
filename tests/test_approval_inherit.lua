@@ -1,6 +1,6 @@
 -- Tests for approval mode inheritance: per-chat toggle (`gts`), live-sync on
--- parent mode changes, recursive propagation across task/consult subagents
--- (excluding swarm/team), config default override, and lifecycle cleanup.
+-- parent mode changes, recursive propagation across all child subagents
+-- (task, consult, team, swarm, builder), config default override, and lifecycle cleanup.
 --
 -- The REAL `codecompanion.interactions.chat.tools.approvals` module is used
 -- against a mocked CC config. `hierarchy`, `hive.config`, and `registry` are real.
@@ -209,8 +209,8 @@ T["approval_inherit"]["toggle ON immediately syncs existing valid children and s
   expect.equality(res.child2, "auto")
 end
 
--- Case 4: swarm and team children are excluded ----------------------------
-T["approval_inherit"]["swarm and team children are excluded from toggle sync, push_to_children, and live-sync"] = function()
+-- Case 4: team, swarm, and builder children participate in inheritance ------
+T["approval_inherit"]["team, swarm, and builder children inherit parent mode on on_child_spawned and receive live updates on push_to_children"] = function()
   local pair = make_pair()
 
   local res = child.lua(string.format([[
@@ -218,50 +218,95 @@ T["approval_inherit"]["swarm and team children are excluded from toggle sync, pu
     local approvals = require("codecompanion.interactions.chat.tools.approvals")
     local approval = require("hive.tools.subagent.approval")
 
-    local swarm_w = vim.api.nvim_create_buf(false, true)
+    local team_backend = vim.api.nvim_create_buf(false, true)
+    local implementer = vim.api.nvim_create_buf(false, true)
+    local agent_builder = vim.api.nvim_create_buf(false, true)
     local swarm_pref = vim.api.nvim_create_buf(false, true)
     local team_w = vim.api.nvim_create_buf(false, true)
-    local team_pref = vim.api.nvim_create_buf(false, true)
-    local swarm_grandchild = vim.api.nvim_create_buf(false, true)
+    local swarm_w = vim.api.nvim_create_buf(false, true)
+    local tester = vim.api.nvim_create_buf(false, true)
+    local validator = vim.api.nvim_create_buf(false, true)
+    local team_grandchild = vim.api.nvim_create_buf(false, true)
 
-    hierarchy.create_session({ bufnr = swarm_w, parent_bufnr = %d, agent_name = "swarm_worker", agent_type = "subagent" })
+    hierarchy.create_session({ bufnr = team_backend, parent_bufnr = %d, agent_name = "team:backend", agent_type = "subagent" })
+    hierarchy.create_session({ bufnr = implementer, parent_bufnr = %d, agent_name = "implementer", agent_type = "subagent" })
+    hierarchy.create_session({ bufnr = agent_builder, parent_bufnr = %d, agent_name = "agent_builder", agent_type = "subagent" })
     hierarchy.create_session({ bufnr = swarm_pref, parent_bufnr = %d, agent_name = "swarm:fe", agent_type = "subagent" })
     hierarchy.create_session({ bufnr = team_w, parent_bufnr = %d, agent_name = "team_worker", agent_type = "subagent" })
-    hierarchy.create_session({ bufnr = team_pref, parent_bufnr = %d, agent_name = "team:qa", agent_type = "subagent" })
-    hierarchy.create_session({ bufnr = swarm_grandchild, parent_bufnr = swarm_w, agent_name = "explorer", agent_type = "subagent" })
+    hierarchy.create_session({ bufnr = swarm_w, parent_bufnr = %d, agent_name = "swarm_worker", agent_type = "subagent" })
+    hierarchy.create_session({ bufnr = tester, parent_bufnr = %d, agent_name = "tester", agent_type = "subagent" })
+    hierarchy.create_session({ bufnr = validator, parent_bufnr = %d, agent_name = "validator", agent_type = "subagent" })
+    hierarchy.create_session({ bufnr = team_grandchild, parent_bufnr = team_backend, agent_name = "explorer", agent_type = "subagent" })
 
     approvals:set_mode(%d, { mode = "auto" })
     local _enabled, _mode, count_on = approval.toggle(%d)
+
+    local after_toggle = {
+      team_backend = approvals:get_mode(team_backend),
+      implementer = approvals:get_mode(implementer),
+      agent_builder = approvals:get_mode(agent_builder),
+    }
+
+    -- Live-sync via parent set_mode
     approvals:set_mode(%d, { mode = "yolo" })
+    -- Override one child locally and verify push_to_children re-syncs all descendants
+    approvals:set_mode(team_backend, { mode = "ask" })
     local count_push = approval.push_to_children(%d)
 
-    -- Also verify on_child_spawned skips an excluded child session
-    local swarm_spawned = vim.api.nvim_create_buf(false, true)
-    hierarchy.create_session({ bufnr = swarm_spawned, parent_bufnr = %d, agent_name = "swarm:be", agent_type = "subagent" })
-    approval.on_child_spawned({ bufnr = %d }, swarm_spawned)
+    -- Verify on_child_spawned propagates to freshly spawned team:backend, implementer, and agent_builder children
+    local spawned_team = vim.api.nvim_create_buf(false, true)
+    local spawned_impl = vim.api.nvim_create_buf(false, true)
+    local spawned_builder = vim.api.nvim_create_buf(false, true)
+    hierarchy.create_session({ bufnr = spawned_team, parent_bufnr = %d, agent_name = "team:backend", agent_type = "subagent" })
+    hierarchy.create_session({ bufnr = spawned_impl, parent_bufnr = %d, agent_name = "implementer", agent_type = "subagent" })
+    hierarchy.create_session({ bufnr = spawned_builder, parent_bufnr = %d, agent_name = "agent_builder", agent_type = "subagent" })
+    approval.on_child_spawned({ bufnr = %d }, spawned_team)
+    approval.on_child_spawned({ bufnr = %d }, spawned_impl)
+    approval.on_child_spawned({ bufnr = %d }, spawned_builder)
 
     return {
       count_on = count_on,
       count_push = count_push,
+      after_toggle = after_toggle,
       task_child = approvals:get_mode(%d),
-      swarm_w = approvals:get_mode(swarm_w),
+      team_backend = approvals:get_mode(team_backend),
+      implementer = approvals:get_mode(implementer),
+      agent_builder = approvals:get_mode(agent_builder),
       swarm_pref = approvals:get_mode(swarm_pref),
       team_w = approvals:get_mode(team_w),
-      team_pref = approvals:get_mode(team_pref),
-      swarm_grandchild = approvals:get_mode(swarm_grandchild),
-      swarm_spawned = approvals:get_mode(swarm_spawned),
+      swarm_w = approvals:get_mode(swarm_w),
+      tester = approvals:get_mode(tester),
+      validator = approvals:get_mode(validator),
+      team_grandchild = approvals:get_mode(team_grandchild),
+      spawned_team = approvals:get_mode(spawned_team),
+      spawned_impl = approvals:get_mode(spawned_impl),
+      spawned_builder = approvals:get_mode(spawned_builder),
     }
-  ]], pair.parent, pair.parent, pair.parent, pair.parent, pair.parent, pair.parent, pair.parent, pair.parent, pair.parent, pair.parent, pair.child))
+  ]],
+    pair.parent, pair.parent, pair.parent, pair.parent, pair.parent, pair.parent, pair.parent, pair.parent,
+    pair.parent, pair.parent, pair.parent, pair.parent,
+    pair.parent, pair.parent, pair.parent, pair.parent, pair.parent, pair.parent,
+    pair.child
+  ))
 
-  expect.equality(res.count_on, 1)
-  expect.equality(res.count_push, 1)
+  expect.equality(res.count_on, 10)
+  expect.equality(res.count_push, 10)
+  expect.equality(res.after_toggle.team_backend, "auto")
+  expect.equality(res.after_toggle.implementer, "auto")
+  expect.equality(res.after_toggle.agent_builder, "auto")
   expect.equality(res.task_child, "yolo")
-  expect.equality(res.swarm_w, "ask")
-  expect.equality(res.swarm_pref, "ask")
-  expect.equality(res.team_w, "ask")
-  expect.equality(res.team_pref, "ask")
-  expect.equality(res.swarm_grandchild, "ask")
-  expect.equality(res.swarm_spawned, "ask")
+  expect.equality(res.team_backend, "yolo")
+  expect.equality(res.implementer, "yolo")
+  expect.equality(res.agent_builder, "yolo")
+  expect.equality(res.swarm_pref, "yolo")
+  expect.equality(res.team_w, "yolo")
+  expect.equality(res.swarm_w, "yolo")
+  expect.equality(res.tester, "yolo")
+  expect.equality(res.validator, "yolo")
+  expect.equality(res.team_grandchild, "yolo")
+  expect.equality(res.spawned_team, "yolo")
+  expect.equality(res.spawned_impl, "yolo")
+  expect.equality(res.spawned_builder, "yolo")
 end
 
 -- Case 5: live-sync on approvals:set_mode ---------------------------------
