@@ -52,23 +52,23 @@ M.tools = {
     return manager.get_tool()
   end,
   claim_task = function()
-    local worker = require("hive.swarm.tools.worker")
+    local worker = require("hive.team.worker")
     return worker.get("claim_task")
   end,
   complete_task = function()
-    local worker = require("hive.swarm.tools.worker")
+    local worker = require("hive.team.worker")
     return worker.get("complete_task")
   end,
   release_task = function()
-    local worker = require("hive.swarm.tools.worker")
+    local worker = require("hive.team.worker")
     return worker.get("release_task")
   end,
   lock_file = function()
-    local worker = require("hive.swarm.tools.worker")
+    local worker = require("hive.team.worker")
     return worker.get("lock_file")
   end,
   unlock_file = function()
-    local worker = require("hive.swarm.tools.worker")
+    local worker = require("hive.team.worker")
     return worker.get("unlock_file")
   end,
   send_update = function()
