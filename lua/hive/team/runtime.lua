@@ -435,12 +435,15 @@ end
 
 ---@param chat table
 ---@return boolean
-local function has_agent_system_prompt(chat)
-  if type(chat.messages) ~= "table" then return false end
+---@return string|nil
+local function get_agent_system_prompt(chat)
+  if type(chat.messages) ~= "table" then return false, nil end
   for _, msg in ipairs(chat.messages) do
-    if msg._meta and msg._meta.tag == "agent_system_prompt" then return true end
+    if msg._meta and msg._meta.tag == "agent_system_prompt" then
+      return true, type(msg.content) == "string" and msg.content or nil
+    end
   end
-  return false
+  return false, nil
 end
 
 ---@param base_prompt string|nil
@@ -588,8 +591,23 @@ function TeammateRuntime:build_system_prompt()
     self.category
   )
 
-  if self.chat and has_agent_system_prompt(self.chat) then
-    return combine_prompt_and_instructions(header, combine_prompt_and_instructions(nil, self.instructions))
+  local has_prompt, activated_content = false, nil
+  if self.chat then
+    has_prompt, activated_content = get_agent_system_prompt(self.chat)
+  end
+  if has_prompt then
+    local body = header
+    if not activated_content or not activated_content:find("complete_task", 1, true) then
+      body = body
+        .. "\n\n"
+        .. [[<team-coordination>
+- Call `complete_task` when your assigned task is done
+- Call `block_task` if you cannot complete the current task
+- Call `send_message` to communicate with `"leader"`, a peer teammate, or `"*"`
+- When no ready work remains, end your response cleanly to sleep at 0 tokens (NEVER poll `get_team_status` or `claim_task` in a loop)
+</team-coordination>]]
+    end
+    return combine_prompt_and_instructions(body, self.instructions)
   end
 
   local coord_prompt
@@ -2075,6 +2093,23 @@ function TeamRuntime:update_task(args)
   local task = self.tasks:get(args.task_id)
   if not task then return nil, "Task not found" end
 
+  local next_owner = args.owner ~= nil and args.owner or task.owner
+  local next_status = args.status ~= nil and args.status or task.status
+
+  if args.owner ~= nil and args.owner ~= "" then
+    local target_member = self.state.members[args.owner]
+    if not target_member then return nil, fmt("Unknown teammate: '%s'", args.owner) end
+    if
+      args.owner ~= task.owner
+      and target_member.current_task_id ~= nil
+      and target_member.current_task_id ~= task.id
+      and next_status ~= "completed"
+      and next_status ~= "cancelled"
+    then
+      return nil, fmt("Teammate '%s' already has an open task (%s)", args.owner, target_member.current_task_id)
+    end
+  end
+
   if args.dependencies ~= nil then
     local other_tasks = {}
     for id, existing in pairs(self.tasks.tasks) do
@@ -2085,16 +2120,11 @@ function TeamRuntime:update_task(args)
     if has_err then return nil, dag_err end
   end
 
-  self._last_deadlock_key = nil
-
-  if task.owner and task.owner ~= args.owner and self.state.members[task.owner] then
-    if self.state.members[task.owner].current_task_id == task.id then
-      self.state:set_member_current_task(task.owner, nil)
-    end
-  end
-
-  local next_owner = args.owner ~= nil and args.owner or task.owner
-  local next_status = args.status ~= nil and args.status or task.status
+  local prev_owner = task.owner
+  local prev_owner_held_task = prev_owner ~= nil
+    and prev_owner ~= ""
+    and self.state.members[prev_owner] ~= nil
+    and self.state.members[prev_owner].current_task_id == task.id
 
   local updated, err = self.tasks:update(args.task_id, {
     owner = next_owner,
@@ -2111,26 +2141,36 @@ function TeamRuntime:update_task(args)
   })
   if err then return nil, err end
 
+  self._last_deadlock_key = nil
+
   local terminal_or_stopped = next_status == "completed" or next_status == "cancelled" or next_status == "blocked"
-  if next_owner and next_owner ~= "" and self.state.members[next_owner] then
+  local owner_changed = args.owner ~= nil and prev_owner ~= updated.owner
+
+  if prev_owner_held_task and (owner_changed or terminal_or_stopped) then
+    self.state:set_member_current_task(prev_owner, nil)
+    self.state:release_agent_locks(prev_owner)
+  end
+
+  local resolved_owner = updated.owner
+  if resolved_owner and resolved_owner ~= "" and self.state.members[resolved_owner] then
     if terminal_or_stopped then
-      if self.state.members[next_owner].current_task_id == args.task_id then
-        self.state:set_member_current_task(next_owner, nil)
+      if self.state.members[resolved_owner].current_task_id == args.task_id then
+        self.state:set_member_current_task(resolved_owner, nil)
+        self.state:release_agent_locks(resolved_owner)
       end
-      self.state:release_agent_locks(next_owner)
     elseif self.tasks:are_dependencies_met(updated) then
-      self.state:set_member_current_task(next_owner, args.task_id)
-      if task.owner ~= next_owner or (task.status == "pending" and next_status == "assigned") then
+      self.state:set_member_current_task(resolved_owner, args.task_id)
+      if prev_owner ~= resolved_owner or (task.status == "pending" and next_status == "assigned") then
         self.mailbox:send({
           from = "leader",
-          to = next_owner,
+          to = resolved_owner,
           type = "task_assigned",
           content = updated.content,
           priority = updated.priority,
           task_id = updated.id,
         })
       end
-      self:reconcile_member(next_owner)
+      self:reconcile_member(resolved_owner)
     end
   end
 

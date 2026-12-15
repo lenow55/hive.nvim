@@ -1515,4 +1515,259 @@ T["dag_and_events"]["custom presets with tools='inherit' or direct excluded sing
   expect.equality(result.fb_excluded, {})
 end
 
+T["dag_and_events"]["TeamRuntime:update_task rejects unknown/busy owner and releases advisory locks on reassignment"] = function()
+  local result = child.lua(setup_runtime_harness_lua() .. [[
+    local runtime_mod = require("hive.team.runtime")
+    local worker = require("hive.team.worker")
+    runtime_mod.TeamRuntime.clear_all()
+
+    local manager_bufnr = vim.api.nvim_create_buf(false, true)
+    local manager_chat = _G.make_mock_chat(manager_bufnr)
+    local team = runtime_mod.TeamRuntime.new({
+      name = "reassign-team",
+      manager_chat = manager_chat,
+      coalesce_ms = 20,
+    })
+
+    assert(team:add_member({ name = "dev", preset = "implementer" }))
+    assert(team:add_member({ name = "qa", preset = "tester" }))
+    assert(team:add_tasks({
+      { id = "task_1", owner = "dev", content = "Implement module" },
+      { id = "task_2", owner = "qa", content = "Prepare harness" },
+    }))
+
+    local dev = team.teammates.dev
+    local qa = team.teammates.qa
+    local lock_tool = worker.get("lock_file")
+    assert(lock_tool.cmds[1]({ chat = dev.chat }, { path = "shared.lua" }, {}).status == "success")
+    assert(lock_tool.cmds[1]({ chat = qa.chat }, { path = "qa_only.lua" }, {}).status == "success")
+
+    -- 1. Reject unknown owner without mutating task or releasing locks
+    local res_unknown, err_unknown = team:update_task({ task_id = "task_1", owner = "ghost" })
+    local shared_locked_after_unknown = team.state:is_locked("shared.lua")
+
+    -- 2. Reject busy owner who already holds a different open task
+    local res_busy, err_busy = team:update_task({ task_id = "task_1", owner = "qa" })
+    local shared_locked_after_busy = team.state:is_locked("shared.lua")
+    local qa_locked_after_busy = team.state:is_locked("qa_only.lua")
+
+    -- 3. Complete qa's task_2 so qa is idle and free
+    assert(worker.get("complete_task").cmds[1]({ chat = qa.chat }, { result = "Harness ready" }, {}).status == "success")
+    vim.api.nvim_exec_autocmds("User", {
+      pattern = "CodeCompanionChatDone",
+      data = { bufnr = qa.bufnr },
+    })
+
+    -- Reassign task_1 from dev -> qa: dev's advisory lock must be released and qa woken
+    local qa_submits_before = qa.chat.submits
+    local reassigned, reassign_err = team:update_task({ task_id = "task_1", owner = "qa" })
+    local shared_locked_after_reassign = team.state:is_locked("shared.lua")
+    local dev_current_after_reassign = team.state.members.dev.current_task_id
+    local qa_current_after_reassign = team.state.members.qa.current_task_id
+    local qa_submits_after = qa.chat.submits
+
+    -- 4. Unassign (owner = "") while qa holds a lock must also release qa's lock
+    assert(lock_tool.cmds[1]({ chat = qa.chat }, { path = "qa_new.lua" }, {}).status == "success")
+    local unassigned, unassign_err = team:update_task({ task_id = "task_1", owner = "" })
+    local qa_new_locked_after_unassign = team.state:is_locked("qa_new.lua")
+    local qa_current_after_unassign = team.state.members.qa.current_task_id
+
+    team:shutdown("done")
+    return {
+      res_unknown = res_unknown,
+      err_unknown = err_unknown,
+      shared_locked_after_unknown = shared_locked_after_unknown,
+      res_busy = res_busy,
+      err_busy = err_busy,
+      shared_locked_after_busy = shared_locked_after_busy,
+      qa_locked_after_busy = qa_locked_after_busy,
+      reassign_err = reassign_err,
+      reassigned_owner = reassigned and reassigned.owner or nil,
+      shared_locked_after_reassign = shared_locked_after_reassign,
+      dev_current_after_reassign = dev_current_after_reassign,
+      qa_current_after_reassign = qa_current_after_reassign,
+      qa_woken = qa_submits_after > qa_submits_before,
+      unassign_err = unassign_err,
+      unassigned_owner = unassigned and unassigned.owner or nil,
+      qa_new_locked_after_unassign = qa_new_locked_after_unassign,
+      qa_current_after_unassign = qa_current_after_unassign,
+    }
+  ]])
+
+  expect.equality(result.res_unknown == nil or result.res_unknown == vim.NIL, true)
+  expect.equality(result.err_unknown:find("Unknown teammate", 1, true) ~= nil, true)
+  expect.equality(result.shared_locked_after_unknown, true)
+  expect.equality(result.res_busy == nil or result.res_busy == vim.NIL, true)
+  expect.equality(result.err_busy:find("already has an open task", 1, true) ~= nil, true)
+  expect.equality(result.shared_locked_after_busy, true)
+  expect.equality(result.qa_locked_after_busy, true)
+  expect.equality(result.reassign_err == nil or result.reassign_err == vim.NIL, true)
+  expect.equality(result.reassigned_owner, "qa")
+  expect.equality(result.shared_locked_after_reassign, false)
+  expect.equality(result.dev_current_after_reassign == nil or result.dev_current_after_reassign == vim.NIL, true)
+  expect.equality(result.qa_current_after_reassign, "task_1")
+  expect.equality(result.qa_woken, true)
+  expect.equality(result.unassign_err == nil or result.unassign_err == vim.NIL, true)
+  expect.equality(result.unassigned_owner == nil or result.unassigned_owner == vim.NIL, true)
+  expect.equality(result.qa_new_locked_after_unassign, false)
+  expect.equality(result.qa_current_after_unassign == nil or result.qa_current_after_unassign == vim.NIL, true)
+end
+
+T["dag_and_events"]["team(create, team_id=...) rejects second team in same chat and colliding team_id across chats"] = function()
+  local result = child.lua(setup_runtime_harness_lua() .. [[
+    local runtime_mod = require("hive.team.runtime")
+    local team_tool = require("hive.tools.team")
+    runtime_mod.TeamRuntime.clear_all()
+
+    local bufnr1 = vim.api.nvim_create_buf(false, true)
+    local chat1 = _G.make_mock_chat(bufnr1)
+    local bufnr2 = vim.api.nvim_create_buf(false, true)
+    local chat2 = _G.make_mock_chat(bufnr2)
+
+    local first_res = team_tool.cmds[1]({ chat = chat1 }, {
+      command = "create",
+      team_id = "primary_team",
+      name = "first",
+      members = { { name = "dev", preset = "implementer" } },
+    }, {})
+
+    local dup_chat_res = team_tool.cmds[1]({ chat = chat1 }, {
+      command = "create",
+      team_id = "other",
+      name = "hijack",
+      members = { { name = "qa", preset = "tester" } },
+    }, {})
+
+    local dup_id_res = team_tool.cmds[1]({ chat = chat2 }, {
+      command = "create",
+      team_id = "primary_team",
+      name = "collide",
+      members = { { name = "qa", preset = "tester" } },
+    }, {})
+
+    local active_buf1 = runtime_mod.TeamRuntime.get_active(bufnr1)
+    local other_team = runtime_mod.TeamRuntime.get("other")
+    local active_buf2 = runtime_mod.TeamRuntime.get_active(bufnr2)
+
+    if active_buf1 then active_buf1:shutdown("done") end
+    return {
+      first_status = first_res.status,
+      dup_chat_status = dup_chat_res.status,
+      dup_chat_data = dup_chat_res.data,
+      dup_id_status = dup_id_res.status,
+      dup_id_data = dup_id_res.data,
+      active_buf1_id = active_buf1 and active_buf1.state.id or nil,
+      other_exists = other_team ~= nil,
+      active_buf2_exists = active_buf2 ~= nil,
+    }
+  ]])
+
+  expect.equality(result.first_status, "success")
+  expect.equality(result.dup_chat_status, "error")
+  expect.equality(result.dup_chat_data:find("already active", 1, true) ~= nil, true)
+  expect.equality(result.dup_id_status, "error")
+  expect.equality(result.dup_id_data:find("already exists", 1, true) ~= nil, true)
+  expect.equality(result.active_buf1_id, "primary_team")
+  expect.equality(result.other_exists, false)
+  expect.equality(result.active_buf2_exists, false)
+end
+
+T["dag_and_events"]["custom .md is_team preset without complete_task gets <team-coordination> reminder without duplicating if already present"] = function()
+  local result = child.lua(setup_runtime_harness_lua() .. [[
+    local registry = require("hive.agents.registry")
+    local runtime_mod = require("hive.team.runtime")
+    local team_tool = require("hive.tools.team")
+    runtime_mod.TeamRuntime.clear_all()
+
+    package.loaded["hive.agents"] = {
+      activate = function(name, chat)
+        local def = registry.get(name)
+        if not def then return false end
+        if type(def.tools) == "table" then
+          for _, t in ipairs(def.tools) do
+            chat.tool_registry.in_use[t] = true
+          end
+        end
+        if type(def.system_prompt) == "string" and def.system_prompt ~= "" then
+          chat:add_message({
+            role = "system",
+            content = def.system_prompt,
+          }, { visible = false, _meta = { tag = "agent_system_prompt", agent = name } })
+        end
+        return true
+      end,
+      _save_original_opts = function() end,
+      _apply_agent_opts = function() end,
+    }
+
+    registry.sync({
+      md_plain = {
+        name = "md_plain",
+        description = "Plain domain markdown role",
+        type = "subagent",
+        is_team = true,
+        tools = { "read_file" },
+        system_prompt = "You are a PostgreSQL migration specialist.",
+      },
+      md_with_coord = {
+        name = "md_with_coord",
+        description = "Markdown role with coordination rules",
+        type = "subagent",
+        is_team = true,
+        tools = { "read_file" },
+        system_prompt = "You are a reviewer. Call `complete_task` when finished.",
+      },
+    })
+
+    local base_make_chat = _G.make_mock_chat
+    _G.make_mock_chat = function(bufnr, opts)
+      local c = base_make_chat(bufnr, opts)
+      c.add_message = function(self, message, msg_opts)
+        local copy = vim.deepcopy(message)
+        copy._meta = msg_opts and msg_opts._meta or nil
+        table.insert(self.messages, copy)
+      end
+      return c
+    end
+
+    local manager_bufnr = vim.api.nvim_create_buf(false, true)
+    local manager_chat = _G.make_mock_chat(manager_bufnr)
+    assert(team_tool.cmds[1]({ chat = manager_chat }, {
+      command = "create",
+      name = "md-coord-team",
+      members = {
+        { name = "plain", preset = "md_plain" },
+        { name = "coord", preset = "md_with_coord" },
+      },
+    }, {}).status == "success")
+
+    local team = runtime_mod.TeamRuntime.get_active(manager_bufnr)
+    local function concat_system(chat)
+      local parts = {}
+      for _, m in ipairs(chat.messages) do
+        if m.role == "system" then table.insert(parts, m.content) end
+      end
+      return table.concat(parts, "\n")
+    end
+
+    local plain_sys = concat_system(team.teammates.plain.chat)
+    local coord_sys = concat_system(team.teammates.coord.chat)
+    team:shutdown("done")
+
+    return {
+      plain_has_tag = plain_sys:find("<team-coordination>", 1, true) ~= nil,
+      plain_has_complete = plain_sys:find("complete_task", 1, true) ~= nil,
+      plain_has_block = plain_sys:find("block_task", 1, true) ~= nil,
+      plain_has_send = plain_sys:find("send_message", 1, true) ~= nil,
+      coord_has_tag = coord_sys:find("<team-coordination>", 1, true) ~= nil,
+    }
+  ]])
+
+  expect.equality(result.plain_has_tag, true)
+  expect.equality(result.plain_has_complete, true)
+  expect.equality(result.plain_has_block, true)
+  expect.equality(result.plain_has_send, true)
+  expect.equality(result.coord_has_tag, false)
+end
+
 return T

@@ -1248,4 +1248,70 @@ T["Chat Tools Refresh, Context & Callbacks (v20.4.0)"]["Chat:add_callback('on_co
   if not ok then error(err) end
 end
 
+T["Chat Tools Refresh, Context & Callbacks (v20.4.0)"]["runner preserves non-global propose_agents across real Chat.tools:refresh() and resolves via _resolve_and_prepare_tool"] = function()
+  local config = require("codecompanion.config")
+  local cc = require("codecompanion")
+  local runner = require("hive.builder.runner")
+  local blueprints = require("hive.builder.blueprints")
+
+  -- Ensure propose_agents is NOT in global config (matching production)
+  expect.equality(config.interactions.chat.tools.propose_agents, nil)
+
+  local parent_chat = make_real_chat()
+  local child_chat = make_real_chat()
+  local orig_cc_chat = cc.chat
+  cc.chat = function()
+    return child_chat
+  end
+
+  local ok, err = pcall(function()
+    runner.clear_all()
+    blueprints.clear_all()
+
+    local job, start_err = runner.start(parent_chat, {
+      { purpose = "Build SQL migration specialist", role = "pg_dev" },
+    })
+    expect.equality(start_err, nil)
+    expect.equality(type(job), "table")
+
+    -- Real CodeCompanion Tools:refresh() rebuilds tools_config from global config
+    child_chat.tools:refresh({ adapter = child_chat.adapter })
+    expect.equality(type(child_chat.tools.tools_config.propose_agents), "table")
+    expect.equality(child_chat.tool_registry.in_use.propose_agents, true)
+    expect.equality(type(child_chat.tool_registry.schemas["<tool>propose_agents</tool>"]), "table")
+
+    local prepared, prep_err = child_chat.tools:_resolve_and_prepare_tool({
+      ["function"] = {
+        name = "propose_agents",
+        arguments = '{"agents":[]}',
+      },
+    })
+    expect.equality(prep_err, nil)
+    expect.equality(type(prepared), "table")
+    expect.equality(prepared.name, "propose_agents")
+
+    -- CodeCompanionChatModel also rebuilds tools_config in Tools.new()'s autocmd
+    vim.api.nvim_exec_autocmds("User", {
+      pattern = "CodeCompanionChatModel",
+      data = { bufnr = child_chat.bufnr, adapter = child_chat.adapter },
+    })
+    local prepared_after_model, prep_err_model = child_chat.tools:_resolve_and_prepare_tool({
+      ["function"] = {
+        name = "propose_agents",
+        arguments = '{"agents":[]}',
+      },
+    })
+    expect.equality(prep_err_model, nil)
+    expect.equality(type(prepared_after_model), "table")
+    expect.equality(prepared_after_model.name, "propose_agents")
+  end)
+
+  cc.chat = orig_cc_chat
+  runner.clear_all()
+  blueprints.clear_all()
+  pcall(child_chat.close, child_chat)
+  pcall(parent_chat.close, parent_chat)
+  if not ok then error(err) end
+end
+
 return T

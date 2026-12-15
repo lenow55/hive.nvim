@@ -194,8 +194,12 @@ local function handle_create(chat, args)
   if not api.nvim_buf_is_valid(chat.bufnr) then
     return { status = "error", data = "Manager chat closed before team creation" }
   end
-  if get_team(chat.bufnr, args.team_id) then
+  local runtime_mod = require("hive.team.runtime")
+  if runtime_mod.TeamRuntime.get_active(chat.bufnr) then
     return { status = "error", data = "A team is already active in this chat. Shut it down first." }
+  end
+  if args.team_id and args.team_id ~= "" and runtime_mod.TeamRuntime.get(args.team_id) then
+    return { status = "error", data = fmt("Team '%s' already exists.", args.team_id) }
   end
 
   if type(args.members) ~= "table" or #args.members == 0 then
@@ -221,7 +225,6 @@ local function handle_create(chat, args)
     if not ok_tasks then return { status = "error", data = task_err } end
   end
 
-  local runtime_mod = require("hive.team.runtime")
   local team = runtime_mod.TeamRuntime.new({
     id = args.team_id,
     name = args.name,

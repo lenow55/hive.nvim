@@ -174,8 +174,8 @@ local function is_item_enabled(cfg, adapter)
   if type(cfg) ~= "table" then return false end
   if cfg.enabled == false then return false end
   if type(cfg.enabled) == "function" then
-    local ok, enabled = pcall(cfg.enabled, { adapter = adapter })
-    if ok and enabled == false then return false end
+    local ok, res = pcall(cfg.enabled, { adapter = adapter })
+    return ok and (res and true or false) or false
   end
   return true
 end
@@ -240,18 +240,25 @@ local function extract_tool_description(tool_name, cfg)
   return ""
 end
 
----@param name string
----@param raw_tools_cfg table
----@param hive_tools_cfg table|nil
+---@param entry any
+---@param adapter table|nil
 ---@return boolean
-local function is_hive_tool_disabled(name, raw_tools_cfg, hive_tools_cfg)
-  local cc_entry = raw_tools_cfg[name]
-  if type(cc_entry) == "table" and cc_entry.enabled == false then return true end
-  if type(hive_tools_cfg) == "table" then
-    local entry = hive_tools_cfg[name]
-    if entry == false then return true end
-    if type(entry) == "table" and entry.enabled == false then return true end
-  end
+local function is_entry_disabled(entry, adapter)
+  if entry == false then return true end
+  if type(entry) == "table" and not is_item_enabled(entry, adapter) then return true end
+  return false
+end
+
+---@param name string
+---@param raw_cc_tools table
+---@param hive_tools_cfg table|nil
+---@param adapter table|nil
+---@param resolved_tools_cfg table|nil
+---@return boolean
+local function is_hive_tool_disabled(name, raw_cc_tools, hive_tools_cfg, adapter, resolved_tools_cfg)
+  if type(raw_cc_tools) == "table" and is_entry_disabled(raw_cc_tools[name], adapter) then return true end
+  if type(resolved_tools_cfg) == "table" and is_entry_disabled(resolved_tools_cfg[name], adapter) then return true end
+  if type(hive_tools_cfg) == "table" and is_entry_disabled(hive_tools_cfg[name], adapter) then return true end
   return false
 end
 
@@ -344,6 +351,14 @@ function M.build_snapshot(parent_chat)
 
   local ok_ht, hive_tools = pcall(require, "hive.tools")
   if ok_ht and type(hive_tools) == "table" and type(hive_tools.tools) == "table" then
+    local ok_cc, cc_config = pcall(require, "codecompanion.config")
+    local raw_cc_tools = (
+      ok_cc
+      and type(cc_config) == "table"
+      and cc_config.interactions
+      and cc_config.interactions.chat
+      and cc_config.interactions.chat.tools
+    ) or {}
     local ok_hc, hive_config = pcall(require, "hive.config")
     local hive_tools_cfg = ok_hc and type(hive_config) == "table" and hive_config.get and hive_config.get().tools or nil
 
@@ -352,7 +367,7 @@ function M.build_snapshot(parent_chat)
         type(name) == "string"
         and not is_excluded_tool(name)
         and not tool_index[name]
-        and not is_hive_tool_disabled(name, tools_config, hive_tools_cfg)
+        and not is_hive_tool_disabled(name, raw_cc_tools, hive_tools_cfg, adapter, tools_config)
       then
         local entry = {
           name = name,

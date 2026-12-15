@@ -461,6 +461,133 @@ T["builder_core"]["catalog: discovers tools/MCP groups, excludes forbidden manag
   expect.equality(vim.tbl_contains(res.valid_with_script.tools, "run_skill_script"), true)
 end
 
+T["builder_core"]["catalog: never resurrects Hive tools disabled in cc_config (enabled=false, nil predicate, throwing predicate)"] = function()
+  local res = child.lua([[
+    local raw_cc_tools = {
+      read_file = { description = "Read a file" },
+      list_directory = { description = "List directory", enabled = false },
+      todoread = {
+        description = "Read todos",
+        enabled = function()
+          return nil
+        end,
+      },
+      todowrite = {
+        description = "Write todos",
+        enabled = function()
+          error("predicate failure")
+        end,
+      },
+      consult = {
+        description = "Consult advisor",
+        enabled = function(ctx)
+          return ctx and ctx.adapter and ctx.adapter.name == "openai"
+        end,
+      },
+      nil_pred_tool = {
+        description = "Nil predicate CC tool",
+        enabled = function()
+          return nil
+        end,
+      },
+      err_pred_tool = {
+        description = "Error predicate CC tool",
+        enabled = function()
+          error("boom")
+        end,
+      },
+      groups = {
+        nil_group = {
+          description = "Disabled by nil predicate",
+          tools = { "read_file" },
+          enabled = function()
+            return nil
+          end,
+        },
+        err_group = {
+          description = "Disabled by throwing predicate",
+          tools = { "read_file" },
+          enabled = function()
+            error("group boom")
+          end,
+        },
+      },
+      opts = { approval_mode = "ask" },
+    }
+
+    package.loaded["codecompanion.config"] = {
+      constants = { SYSTEM_ROLE = "system", USER_ROLE = "user", LLM_ROLE = "llm" },
+      interactions = {
+        chat = {
+          tools = raw_cc_tools,
+        },
+      },
+    }
+
+    local bufnr = vim.api.nvim_create_buf(false, true)
+    -- Simulate CodeCompanion Tools:refresh() stripping disabled tools from tools_config
+    local parent_chat = {
+      bufnr = bufnr,
+      adapter = { name = "openai", schema = { model = { default = "gpt-5" } } },
+      tools = {
+        refresh = function(self)
+          self.tools_config = {
+            read_file = raw_cc_tools.read_file,
+            consult = raw_cc_tools.consult,
+            groups = {},
+          }
+          return self
+        end,
+      },
+    }
+
+    local catalog = require("hive.builder.catalog")
+    local snap_refreshed = catalog.build_snapshot(parent_chat)
+
+    -- Also verify fallback path (without parent_chat.tools) evaluates predicates identically
+    local snap_raw = catalog.build_snapshot({
+      bufnr = bufnr,
+      adapter = { name = "openai", schema = { model = { default = "gpt-5" } } },
+    })
+
+    return {
+      refreshed_read_file = snap_refreshed.tool_index["read_file"] ~= nil,
+      refreshed_consult = snap_refreshed.tool_index["consult"] ~= nil,
+      refreshed_list_directory = snap_refreshed.tool_index["list_directory"] ~= nil,
+      refreshed_todoread = snap_refreshed.tool_index["todoread"] ~= nil,
+      refreshed_todowrite = snap_refreshed.tool_index["todowrite"] ~= nil,
+      refreshed_nil_pred = snap_refreshed.tool_index["nil_pred_tool"] ~= nil,
+      refreshed_err_pred = snap_refreshed.tool_index["err_pred_tool"] ~= nil,
+      raw_read_file = snap_raw.tool_index["read_file"] ~= nil,
+      raw_consult = snap_raw.tool_index["consult"] ~= nil,
+      raw_list_directory = snap_raw.tool_index["list_directory"] ~= nil,
+      raw_todoread = snap_raw.tool_index["todoread"] ~= nil,
+      raw_todowrite = snap_raw.tool_index["todowrite"] ~= nil,
+      raw_nil_pred = snap_raw.tool_index["nil_pred_tool"] ~= nil,
+      raw_err_pred = snap_raw.tool_index["err_pred_tool"] ~= nil,
+      raw_nil_group = snap_raw.group_index["nil_group"] ~= nil,
+      raw_err_group = snap_raw.group_index["err_group"] ~= nil,
+    }
+  ]])
+
+  expect.equality(res.refreshed_read_file, true)
+  expect.equality(res.refreshed_consult, true)
+  expect.equality(res.refreshed_list_directory, false)
+  expect.equality(res.refreshed_todoread, false)
+  expect.equality(res.refreshed_todowrite, false)
+  expect.equality(res.refreshed_nil_pred, false)
+  expect.equality(res.refreshed_err_pred, false)
+  expect.equality(res.raw_read_file, true)
+  expect.equality(res.raw_consult, true)
+  expect.equality(res.raw_list_directory, false)
+  expect.equality(res.raw_todoread, false)
+  expect.equality(res.raw_todowrite, false)
+  expect.equality(res.raw_nil_pred, false)
+  expect.equality(res.raw_err_pred, false)
+  expect.equality(res.raw_nil_group, false)
+  expect.equality(res.raw_err_group, false)
+end
+
 T["builder_core"]["blueprints: enqueue -> approve freezes immutable bp_N, delivers on batch settle, and clear(bufnr) purges on chat close"] = function()
   local res = child.lua([[
     local raw_skills = {
@@ -1880,6 +2007,495 @@ T["builder_workflow"][":Hive approve opens hive.builder.open_approval(current_ch
   expect.equality(res.count_with_chat, 1)
   expect.equality(res.opened_bufnr, 777)
   expect.equality(res.opened_tag, "current_chat")
+end
+
+T["builder_workflow"]["runner preserves propose_agents and hive.tools fallback tools in tools_config across tools:refresh(), submit(), and CodeCompanionChatModel"] = function()
+  local res = child.lua([[
+    package.loaded["codecompanion.utils.log"] = {
+      debug = function() end,
+      info = function() end,
+      warn = function() end,
+      error = function() end,
+      trace = function() end,
+    }
+
+    local global_cc_tools = {
+      read_file = { description = "Read a file" },
+      file_search = { description = "Search files" },
+      grep_search = { description = "Grep search" },
+      opts = { approval_mode = "ask" },
+      groups = {},
+    }
+
+    package.loaded["codecompanion.config"] = {
+      constants = { SYSTEM_ROLE = "system", USER_ROLE = "user", LLM_ROLE = "llm" },
+      interactions = {
+        chat = {
+          keymaps = {},
+          tools = global_cc_tools,
+        },
+        shared = { editor_context = { opts = {} }, rules = { opts = {} } },
+      },
+    }
+
+    -- list_directory is in hive.tools, intentionally absent from global_cc_tools
+    local function make_chat(bufnr)
+      local chat = {
+        bufnr = bufnr,
+        hidden = true,
+        status = "ready",
+        submits = 0,
+        messages = {},
+        buf_messages = {},
+        context_items = {},
+        adapter = { name = "openai", type = "http", schema = { model = { default = "gpt-5" } } },
+        tools = {
+          tools_config = vim.deepcopy(global_cc_tools),
+          refresh = function(self)
+            self.tools_config = vim.deepcopy(global_cc_tools)
+            return self
+          end,
+        },
+        tool_registry = {
+          in_use = {},
+          schemas = {},
+          groups = {},
+          add_single_tool = function(self, name, opts)
+            self.in_use[name] = true
+            if opts and opts.config and type(opts.config.callback) == "function" then
+              local resolved = opts.config.callback()
+              if resolved and resolved.schema then self.schemas["<tool>" .. name .. "</tool>"] = resolved.schema end
+            end
+            return self
+          end,
+          add_group = function(self, name, group_opts)
+            local tc = (group_opts and group_opts.config) or global_cc_tools
+            local g = tc.groups and tc.groups[name]
+            local added = {}
+            if g and type(g.tools) == "table" then
+              for _, t in ipairs(g.tools) do
+                if tc[t] then
+                  self:add_single_tool(t, { config = tc[t], visible = false })
+                  table.insert(added, t)
+                end
+              end
+            end
+            self.groups[name] = added
+            return self
+          end,
+          add_tool_system_prompt = function() end,
+        },
+        add_message = function(self, data, opts)
+          table.insert(self.messages, { role = data.role, content = data.content, opts = opts })
+        end,
+        add_buf_message = function(self, data)
+          table.insert(self.buf_messages, data)
+        end,
+        remove_tagged_message = function() end,
+        submit = function(self)
+          self.tools:refresh({ adapter = self.adapter })
+          self.submits = self.submits + 1
+        end,
+      }
+      return chat
+    end
+
+    local spawned = {}
+    local parent_bufnr = vim.api.nvim_create_buf(false, true)
+    local parent_chat = make_chat(parent_bufnr)
+    local chats = { [parent_bufnr] = parent_chat }
+
+    package.loaded["codecompanion"] = {
+      chat = function()
+        local b = vim.api.nvim_create_buf(false, true)
+        local c = make_chat(b)
+        chats[b] = c
+        table.insert(spawned, c)
+        return c
+      end,
+      buf_get_chat = function(b)
+        return chats[b]
+      end,
+    }
+    package.loaded["codecompanion.interactions.chat"] = {
+      buf_get_chat = function(b)
+        return chats[b]
+      end,
+    }
+
+    local agents = require("hive.agents")
+    agents.register("agent_builder", {
+      type = "subagent",
+      name = "agent_builder",
+      description = "Builder",
+      is_builder = true,
+      tools = { "read_file", "list_directory", "propose_agents" },
+      system_prompt = "Build specialist blueprints.",
+      opts = { include_default_system_prompt = false, include_tools_system_prompt = true, hidden = true },
+    })
+
+    local runner = require("hive.builder.runner")
+    runner.clear_all()
+
+    local job = assert(runner.start(parent_chat, {
+      { purpose = "Build DB specialist", role = "pg_dev" },
+    }))
+    local child_chat = spawned[1]
+
+    local function inspect_tc(tc)
+      local propose_res = tc.propose_agents and tc.propose_agents.callback and tc.propose_agents.callback() or nil
+      local list_res = tc.list_directory and tc.list_directory.callback and tc.list_directory.callback() or nil
+      return {
+        has_propose = propose_res ~= nil and propose_res.name == "propose_agents",
+        has_list_dir = list_res ~= nil and list_res.name == "list_directory",
+        has_read_file = tc.read_file ~= nil,
+      }
+    end
+
+    local after_submit = inspect_tc(child_chat.tools.tools_config)
+
+    -- Explicit Tools:refresh() must still keep overrides
+    child_chat.tools:refresh({ adapter = child_chat.adapter })
+    local after_refresh = inspect_tc(child_chat.tools.tools_config)
+
+    -- Simulate CodeCompanionChatModel replacing tools_config from global config
+    child_chat.tools.tools_config = vim.deepcopy(global_cc_tools)
+    vim.api.nvim_exec_autocmds("User", {
+      pattern = "CodeCompanionChatModel",
+      data = { bufnr = child_chat.bufnr, adapter = child_chat.adapter },
+    })
+    local after_model = inspect_tc(child_chat.tools.tools_config)
+
+    runner.clear_all()
+    return {
+      job_id = job.job_id,
+      submits = child_chat.submits,
+      after_submit = after_submit,
+      after_refresh = after_refresh,
+      after_model = after_model,
+    }
+  ]])
+
+  expect.equality(type(res.job_id), "string")
+  expect.equality(res.submits, 1)
+  for _, stage in ipairs({ "after_submit", "after_refresh", "after_model" }) do
+    expect.equality(res[stage].has_propose, true)
+    expect.equality(res[stage].has_list_dir, true)
+    expect.equality(res[stage].has_read_file, true)
+  end
+end
+
+T["builder_workflow"]["runner captures on_completed error before Chat:finish() clears chat.status"] = function()
+  local res = child.lua([[
+    package.loaded["codecompanion.utils.log"] = {
+      debug = function() end,
+      info = function() end,
+      warn = function() end,
+      error = function() end,
+      trace = function() end,
+    }
+
+    local tools_cfg = {
+      read_file = { description = "Read a file" },
+      groups = {},
+    }
+    package.loaded["codecompanion.config"] = {
+      constants = { SYSTEM_ROLE = "system", USER_ROLE = "user", LLM_ROLE = "llm" },
+      interactions = { chat = { tools = tools_cfg } },
+    }
+
+    local spawned = {}
+    local function make_chat(bufnr)
+      local c = {
+        bufnr = bufnr,
+        hidden = true,
+        status = "ready",
+        submits = 0,
+        messages = {},
+        buf_messages = {},
+        context_items = {},
+        callbacks = {},
+        adapter = { name = "openai", type = "http", schema = { model = { default = "gpt-5" } } },
+        tools = {
+          tools_config = tools_cfg,
+          refresh = function(self)
+            self.tools_config = tools_cfg
+            return self
+          end,
+        },
+        tool_registry = {
+          in_use = {},
+          schemas = {},
+          add_single_tool = function(self, name)
+            self.in_use[name] = true
+            return self
+          end,
+          add_group = function() end,
+          add_tool_system_prompt = function() end,
+        },
+        add_callback = function(self, event, cb)
+          self.callbacks[event] = self.callbacks[event] or {}
+          table.insert(self.callbacks[event], cb)
+          return self
+        end,
+        remove_callback = function(self, event, cb)
+          local list = self.callbacks[event] or {}
+          for i = #list, 1, -1 do
+            if list[i] == cb then table.remove(list, i) end
+          end
+          return self
+        end,
+        finish_v20 = function(self, finish_status, err_msg)
+          self.status = ""
+          for _, cb in ipairs(vim.deepcopy(self.callbacks.on_completed or {})) do
+            cb(self, { status = finish_status, error = err_msg })
+          end
+          vim.api.nvim_exec_autocmds("User", {
+            pattern = "CodeCompanionChatDone",
+            data = { bufnr = self.bufnr },
+          })
+        end,
+        add_message = function(self, data)
+          table.insert(self.messages, data)
+        end,
+        add_buf_message = function(self, data)
+          table.insert(self.buf_messages, data)
+        end,
+        remove_tagged_message = function() end,
+        submit = function(self)
+          self.submits = self.submits + 1
+        end,
+      }
+      return c
+    end
+
+    local parent_bufnr = vim.api.nvim_create_buf(false, true)
+    local parent_chat = make_chat(parent_bufnr)
+    local chats = { [parent_bufnr] = parent_chat }
+
+    package.loaded["codecompanion"] = {
+      chat = function()
+        local b = vim.api.nvim_create_buf(false, true)
+        local c = make_chat(b)
+        chats[b] = c
+        table.insert(spawned, c)
+        return c
+      end,
+      buf_get_chat = function(b)
+        return chats[b]
+      end,
+    }
+    package.loaded["codecompanion.interactions.chat"] = {
+      buf_get_chat = function(b)
+        return chats[b]
+      end,
+    }
+
+    local runner = require("hive.builder.runner")
+    runner.clear_all()
+
+    local job = assert(runner.start(parent_chat, {
+      { purpose = "Build role", role = "db_dev" },
+    }))
+    local child_chat = spawned[1]
+    local cb_count_during_run = #(child_chat.callbacks.on_completed or {})
+
+    child_chat:finish_v20("error", "429 rate limit")
+    vim.wait(30)
+
+    local cb_count_after_done = #(child_chat.callbacks.on_completed or {})
+    local delivered = parent_chat.messages[#parent_chat.messages] and parent_chat.messages[#parent_chat.messages].content or ""
+
+    return {
+      job_id = job.job_id,
+      child_status_at_done = child_chat.status,
+      cb_count_during_run = cb_count_during_run,
+      cb_count_after_done = cb_count_after_done,
+      parent_submits = parent_chat.submits,
+      active_after = #runner._all_active(),
+      delivered = delivered,
+    }
+  ]])
+
+  expect.equality(res.child_status_at_done, "")
+  expect.equality(res.cb_count_during_run, 1)
+  expect.equality(res.cb_count_after_done, 0)
+  expect.equality(res.parent_submits, 1)
+  expect.equality(res.active_after, 0)
+  expect.equality(res.delivered:find("429 rate limit", 1, true) ~= nil, true)
+end
+
+T["builder_workflow"]["runner resolves custom is_builder agent when agent_builder is disabled in gm"] = function()
+  local res = child.lua([[
+    package.loaded["codecompanion.utils.log"] = {
+      debug = function() end,
+      info = function() end,
+      warn = function() end,
+      error = function() end,
+      trace = function() end,
+    }
+
+    local tools_cfg = {
+      read_file = { description = "Read a file" },
+      groups = {},
+    }
+    package.loaded["codecompanion.config"] = {
+      constants = { SYSTEM_ROLE = "system", USER_ROLE = "user", LLM_ROLE = "llm" },
+      interactions = { chat = { tools = tools_cfg } },
+    }
+
+    local spawned = {}
+    local function make_chat(bufnr)
+      return {
+        bufnr = bufnr,
+        hidden = true,
+        status = "ready",
+        submits = 0,
+        messages = {},
+        buf_messages = {},
+        context_items = {},
+        adapter = { name = "openai", type = "http", schema = { model = { default = "gpt-5" } } },
+        tools = {
+          tools_config = tools_cfg,
+          refresh = function(self)
+            self.tools_config = tools_cfg
+            return self
+          end,
+        },
+        tool_registry = {
+          in_use = {},
+          schemas = {},
+          groups = {},
+          add_single_tool = function(self, name)
+            self.in_use[name] = true
+            return self
+          end,
+          add_group = function(self, name, group_opts)
+            local tc = (group_opts and group_opts.config) or tools_cfg
+            local g = tc.groups and tc.groups[name]
+            local added = {}
+            if g and type(g.tools) == "table" then
+              for _, t in ipairs(g.tools) do
+                if tc[t] then
+                  self:add_single_tool(t, { config = tc[t], visible = false })
+                  table.insert(added, t)
+                end
+              end
+            end
+            self.groups[name] = added
+            return self
+          end,
+          add_tool_system_prompt = function() end,
+        },
+        add_message = function(self, data)
+          table.insert(self.messages, data)
+        end,
+        add_buf_message = function(self, data)
+          table.insert(self.buf_messages, data)
+        end,
+        remove_tagged_message = function() end,
+        submit = function(self)
+          self.submits = self.submits + 1
+        end,
+      }
+    end
+
+    local parent_bufnr = vim.api.nvim_create_buf(false, true)
+    local parent_chat = make_chat(parent_bufnr)
+    local chats = { [parent_bufnr] = parent_chat }
+
+    package.loaded["codecompanion"] = {
+      chat = function()
+        local b = vim.api.nvim_create_buf(false, true)
+        local c = make_chat(b)
+        chats[b] = c
+        table.insert(spawned, c)
+        return c
+      end,
+      buf_get_chat = function(b)
+        return chats[b]
+      end,
+    }
+    package.loaded["codecompanion.interactions.chat"] = {
+      buf_get_chat = function(b)
+        return chats[b]
+      end,
+    }
+
+    local agents = require("hive.agents")
+    agents.register("custom_builder", {
+      type = "subagent",
+      name = "custom_builder",
+      description = "Custom Markdown Builder",
+      is_builder = true,
+      tools = { "read_file", "propose_agents" },
+      system_prompt = "CUSTOM_BUILDER_PROMPT",
+      opts = { include_default_system_prompt = false, include_tools_system_prompt = true, hidden = true },
+    })
+
+    local chat_config = require("hive.agents.chat_config")
+    chat_config.clear_all()
+    chat_config.toggle_agent(parent_bufnr, "agent_builder")
+
+    local subagent = require("hive.tools.subagent")
+    local captured_create = nil
+    local captured_hierarchy = nil
+    local orig_create_child = subagent.lifecycle.create_child_chat
+    local orig_create_hier = subagent.lifecycle.create_hierarchy_session
+
+    subagent.lifecycle.create_child_chat = function(args)
+      captured_create = args.agent_name
+      return orig_create_child(args)
+    end
+    subagent.lifecycle.create_hierarchy_session = function(args)
+      captured_hierarchy = args.agent_name
+      return orig_create_hier(args)
+    end
+
+    local activated_names = {}
+    local orig_activate = agents.activate
+    agents.activate = function(name, chat, opts)
+      table.insert(activated_names, name)
+      return orig_activate(name, chat, opts)
+    end
+
+    local runner = require("hive.builder.runner")
+    runner.clear_all()
+    local job, err = runner.start(parent_chat, {
+      { purpose = "Build DB specialist", role = "pg_dev" },
+    })
+
+    local child_chat = spawned[1]
+    local has_custom_prompt = false
+    for _, msg in ipairs(child_chat and child_chat.messages or {}) do
+      if type(msg.content) == "string" and msg.content:find("CUSTOM_BUILDER_PROMPT", 1, true) then
+        has_custom_prompt = true
+      end
+    end
+
+    subagent.lifecycle.create_child_chat = orig_create_child
+    subagent.lifecycle.create_hierarchy_session = orig_create_hier
+    agents.activate = orig_activate
+    runner.clear_all()
+
+    return {
+      err = err,
+      job_id = job and job.job_id or nil,
+      captured_create = captured_create,
+      captured_hierarchy = captured_hierarchy,
+      activated_names = activated_names,
+      has_propose_in_use = child_chat and child_chat.tool_registry.in_use.propose_agents == true or false,
+      has_custom_prompt = has_custom_prompt,
+    }
+  ]])
+
+  expect.equality(res.err == nil or res.err == vim.NIL, true)
+  expect.equality(type(res.job_id), "string")
+  expect.equality(res.captured_create, "custom_builder")
+  expect.equality(res.captured_hierarchy, "custom_builder")
+  expect.equality(res.activated_names, { "custom_builder" })
+  expect.equality(res.has_propose_in_use, true)
+  expect.equality(res.has_custom_prompt, true)
 end
 
 return T

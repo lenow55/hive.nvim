@@ -81,11 +81,11 @@ end
 ---@param parent_bufnr number
 ---@return table
 local function make_board_provider(parent_bufnr)
-  local icon = "󱁤"
+  local fallback_icon = "󱁤"
   local ok_reg, registry = pcall(require, "hive.agents.registry")
   if ok_reg and registry and type(registry.get) == "function" then
     local agent = registry.get("agent_builder")
-    if agent and type(agent.icon) == "string" and agent.icon ~= "" then icon = agent.icon end
+    if agent and type(agent.icon) == "string" and agent.icon ~= "" then fallback_icon = agent.icon end
   end
 
   return {
@@ -96,9 +96,16 @@ local function make_board_provider(parent_bufnr)
       local lines = {}
       local jobs = active_jobs_for_parent(parent_bufnr)
       for _, job in ipairs(jobs) do
+        local job_icon = fallback_icon
+        if ok_reg and registry and type(registry.get) == "function" and job.builder_name then
+          local builder_def = registry.get(job.builder_name)
+          if builder_def and type(builder_def.icon) == "string" and builder_def.icon ~= "" then
+            job_icon = builder_def.icon
+          end
+        end
         local action = job.current_tool and fmt("Running `%s`", job.current_tool)
           or (job.submitted and "Finalizing summary..." or "Assembling blueprints...")
-        table.insert(lines, fmt("  %s %s Agent Builder (%s): %s", spinner_char, icon, job.job_id, action))
+        table.insert(lines, fmt("  %s %s Agent Builder (%s): %s", spinner_char, job_icon, job.job_id, action))
       end
 
       local pending_n = blueprints.pending_count(parent_bufnr)
@@ -110,7 +117,7 @@ local function make_board_provider(parent_bufnr)
       return lines
     end,
     agent_icons = function()
-      return { icon, "⏳" }
+      return { fallback_icon, "⏳" }
     end,
     progress = function()
       local running_n = #active_jobs_for_parent(parent_bufnr)
@@ -196,7 +203,17 @@ local function build_builder_prompt(requests)
 end
 
 ---@param job table
+local function cleanup_job_callbacks(job)
+  if job.child_chat and job.on_completed_cb and type(job.child_chat.remove_callback) == "function" then
+    pcall(job.child_chat.remove_callback, job.child_chat, "on_completed", job.on_completed_cb)
+  end
+  job.on_completed_cb = nil
+  job.last_completed = nil
+end
+
+---@param job table
 local function cleanup_job(job)
+  cleanup_job_callbacks(job)
   if job.aug then
     subagent.lifecycle.cleanup_listeners(job.aug)
     job.aug = nil
@@ -271,9 +288,59 @@ local function ensure_parent_cleanup(parent_bufnr)
   })
 end
 
+---@param tools table|nil
+---@param overrides table<string, { config: table, force: boolean }>|nil
+local function apply_tools_config_overrides(tools, overrides)
+  if type(tools) ~= "table" or type(tools.tools_config) ~= "table" or type(overrides) ~= "table" then return end
+  for name, entry in pairs(overrides) do
+    if type(entry) == "table" and entry.config ~= nil then
+      if entry.force or tools.tools_config[name] == nil then tools.tools_config[name] = entry.config end
+    end
+  end
+end
+
+---@param chat table|nil
+---@param overrides table<string, { config: table, force: boolean }>|nil
+---@param tool_name string
+---@param tool_config table
+---@param force boolean
+local function record_tool_config_override(chat, overrides, tool_name, tool_config, force)
+  if type(overrides) == "table" then
+    overrides[tool_name] = {
+      config = tool_config,
+      force = force == true,
+    }
+  end
+  if chat and type(chat.tools) == "table" and type(chat.tools.tools_config) == "table" then
+    if force or chat.tools.tools_config[tool_name] == nil then chat.tools.tools_config[tool_name] = tool_config end
+  end
+end
+
+---@param chat table|nil
+---@param overrides table<string, { config: table, force: boolean }>
+local function install_tools_refresh_wrapper(chat, overrides)
+  if not chat or type(chat.tools) ~= "table" or type(chat.tools.refresh) ~= "function" then return end
+  if chat.tools._hive_builder_refresh_wrapped then return end
+
+  local orig_refresh = chat.tools.refresh
+  chat.tools._hive_builder_refresh_wrapped = true
+  chat.tools.refresh = function(tools_self, ...)
+    local result = orig_refresh(tools_self, ...)
+    apply_tools_config_overrides(tools_self, overrides)
+    return result ~= nil and result or tools_self
+  end
+end
+
 ---@param job table
 local function setup_child_listeners(job)
   local hierarchy = require("hive.agents.hierarchy")
+
+  if job.child_chat and type(job.child_chat.add_callback) == "function" then
+    job.on_completed_cb = function(_chat, payload)
+      job.last_completed = payload and { status = payload.status, error = payload.error } or nil
+    end
+    job.child_chat:add_callback("on_completed", job.on_completed_cb)
+  end
 
   job.aug = subagent.lifecycle.setup_listeners({
     child_bufnr = job.child_bufnr,
@@ -292,10 +359,19 @@ local function setup_child_listeners(job)
         status_board.render_now(job.parent_bufnr)
       end,
 
+      on_request_started = function()
+        job.last_completed = nil
+      end,
+
       on_done = function()
         if job.status ~= "running" and job.status ~= "submitted" then return end
 
-        local chat_errored = job.child_chat and job.child_chat.status == "error"
+        local completed = job.last_completed
+        job.last_completed = nil
+
+        local chat_errored = (
+          completed and (completed.status == "error" or (completed.error ~= nil and completed.error ~= ""))
+        ) or (job.child_chat and job.child_chat.status == "error")
         if job.submitted then
           -- propose_agents already succeeded and queued blueprints for ]c review.
           -- Close cleanly without delivering duplicate errors/results.
@@ -305,7 +381,15 @@ local function setup_child_listeners(job)
 
         local reason
         if chat_errored then
-          reason = fmt("Agent Builder (%s) failed with chat/API error before proposing blueprints.", job.job_id)
+          if completed and type(completed.error) == "string" and completed.error ~= "" then
+            reason = fmt(
+              "Agent Builder (%s) failed with chat/API error before proposing blueprints: %s",
+              job.job_id,
+              completed.error
+            )
+          else
+            reason = fmt("Agent Builder (%s) failed with chat/API error before proposing blueprints.", job.job_id)
+          end
         else
           local extracted = ""
           local ok_msg, text = pcall(subagent.messages.extract_result, job.child_chat, "")
@@ -341,12 +425,24 @@ local function setup_child_listeners(job)
       end,
     },
   })
+
+  if job.aug then
+    pcall(api.nvim_create_autocmd, "User", {
+      group = job.aug,
+      pattern = "CodeCompanionChatModel",
+      callback = function(event)
+        if event.data and event.data.bufnr == job.child_bufnr then
+          apply_tools_config_overrides(job.child_chat and job.child_chat.tools, job.tools_config_overrides)
+        end
+      end,
+    })
+  end
 end
 
 ---@param child_chat table
-local function attach_propose_tool(child_chat)
+---@param overrides table<string, { config: table, force: boolean }>|nil
+local function attach_propose_tool(child_chat, overrides)
   if not child_chat or not child_chat.tool_registry then return end
-  if child_chat.tool_registry.in_use and child_chat.tool_registry.in_use.propose_agents then return end
 
   local propose_tool = M.get_propose_tool()
   local tool_cfg = {
@@ -361,10 +457,72 @@ local function attach_propose_tool(child_chat)
   }
 
   -- Dynamic single tools MUST use visible = true so Chat:check_context() retains them on submit.
-  if type(child_chat.tool_registry.add_single_tool) == "function" then
-    child_chat.tool_registry:add_single_tool("propose_agents", { config = tool_cfg, visible = true })
-  elseif type(child_chat.tool_registry.add) == "function" then
-    child_chat.tool_registry:add("propose_agents", tool_cfg, { visible = true })
+  if not (child_chat.tool_registry.in_use and child_chat.tool_registry.in_use.propose_agents) then
+    if type(child_chat.tool_registry.add_single_tool) == "function" then
+      child_chat.tool_registry:add_single_tool("propose_agents", { config = tool_cfg, visible = true })
+    elseif type(child_chat.tool_registry.add) == "function" then
+      child_chat.tool_registry:add("propose_agents", tool_cfg, { visible = true })
+    end
+  elseif type(child_chat.tool_registry.schemas) == "table" and propose_tool.schema then
+    child_chat.tool_registry.schemas["<tool>propose_agents</tool>"] = propose_tool.schema
+  end
+
+  record_tool_config_override(child_chat, overrides, "propose_agents", tool_cfg, true)
+end
+
+---@param child_chat table
+---@param builder_name string|nil
+---@param overrides table<string, { config: table, force: boolean }>|nil
+local function record_hive_fallback_overrides(child_chat, builder_name, overrides)
+  local reg = child_chat and child_chat.tool_registry
+  if not reg or type(reg.in_use) ~= "table" then return end
+
+  local ok_cc, cc_config = pcall(require, "codecompanion.config")
+  local cc_tools = (ok_cc and type(cc_config) == "table" and cc_config.interactions and cc_config.interactions.chat and cc_config.interactions.chat.tools)
+    or {}
+
+  local ok_ht, hive_tools = pcall(require, "hive.tools")
+  if not ok_ht or type(hive_tools) ~= "table" or type(hive_tools.get) ~= "function" then return end
+
+  local candidates = {}
+  for tool_name, active in pairs(reg.in_use) do
+    if active then candidates[tool_name] = true end
+  end
+
+  if builder_name then
+    local ok_reg, registry = pcall(require, "hive.agents.registry")
+    local agent_def = ok_reg and registry and type(registry.get) == "function" and registry.get(builder_name) or nil
+    if agent_def and type(agent_def.tools) == "table" then
+      for _, tool_name in ipairs(agent_def.tools) do
+        if type(tool_name) == "string" and tool_name ~= "" then candidates[tool_name] = true end
+      end
+    end
+  end
+
+  for tool_name in pairs(candidates) do
+    if tool_name ~= "propose_agents" and cc_tools[tool_name] == nil then
+      local ok_def, tool_def = pcall(hive_tools.get, tool_name)
+      if ok_def and type(tool_def) == "table" then
+        local tool_cfg = {
+          callback = function()
+            return tool_def
+          end,
+          description = tool_def.schema
+              and tool_def.schema["function"]
+              and tool_def.schema["function"].description
+            or "Hive tool",
+          opts = {},
+        }
+        if not reg.in_use[tool_name] then
+          if type(reg.add_single_tool) == "function" then
+            reg:add_single_tool(tool_name, { config = tool_cfg, visible = true })
+          elseif type(reg.add) == "function" then
+            reg:add(tool_name, tool_cfg, { visible = true })
+          end
+        end
+        record_tool_config_override(child_chat, overrides, tool_name, tool_cfg, false)
+      end
+    end
   end
 end
 
@@ -372,30 +530,35 @@ end
 ---@param parent_chat table
 ---@param snapshot table
 ---@param requests table[]
-local function configure_child_chat(child_chat, parent_chat, snapshot, requests)
+---@param builder_name string
+---@param overrides table<string, { config: table, force: boolean }>|nil
+local function configure_child_chat(child_chat, parent_chat, snapshot, requests, builder_name, overrides)
   local ok_cc, cc_config = pcall(require, "codecompanion.config")
   local system_role = (ok_cc and cc_config and cc_config.constants and cc_config.constants.SYSTEM_ROLE) or "system"
   local user_role = (ok_cc and cc_config and cc_config.constants and cc_config.constants.USER_ROLE) or "user"
 
+  install_tools_refresh_wrapper(child_chat, overrides)
+
   -- Attach propose_agents with visible = true BEFORE agents.activate so group expansion
   -- never downgrades it to visible = false, and re-check afterwards in case a mock replaced registry.
-  attach_propose_tool(child_chat)
+  attach_propose_tool(child_chat, overrides)
 
   local activated = false
   local ok_agents, agents = pcall(require, "hive.agents")
   if ok_agents and agents and type(agents.activate) == "function" then
-    local ok_act, res = pcall(agents.activate, "agent_builder", child_chat, {
+    local ok_act, res = pcall(agents.activate, builder_name, child_chat, {
       silent = true,
       parent_chat = parent_chat,
     })
     activated = ok_act and res == true
   end
 
-  attach_propose_tool(child_chat)
+  attach_propose_tool(child_chat, overrides)
+  record_hive_fallback_overrides(child_chat, builder_name, overrides)
 
   if not activated then
     local ok_reg, registry = pcall(require, "hive.agents.registry")
-    local agent_def = ok_reg and registry and type(registry.get) == "function" and registry.get("agent_builder") or nil
+    local agent_def = ok_reg and registry and type(registry.get) == "function" and registry.get(builder_name) or nil
     if agent_def and type(agent_def.system_prompt) == "string" and agent_def.system_prompt ~= "" then
       child_chat:add_message({
         role = system_role,
@@ -589,6 +752,33 @@ function M.get_propose_tool()
   return _propose_tool
 end
 
+---@param parent_bufnr number
+---@return string|nil builder_name
+---@return string|nil err
+local function resolve_builder_name(parent_bufnr)
+  local ok_ccfg, chat_config = pcall(require, "hive.agents.chat_config")
+  if ok_ccfg and chat_config and type(chat_config.get_allowed_subagents) == "function" then
+    local allowed_builder = chat_config.get_allowed_subagents(parent_bufnr, "builder")
+    if #allowed_builder == 0 then
+      return nil, "Agent Builder (agent_builder) is disabled for this chat/agent. Enable it in the agent picker (gm)."
+    end
+    if vim.tbl_contains(allowed_builder, "agent_builder") then return "agent_builder", nil end
+    return allowed_builder[1], nil
+  end
+
+  local ok_reg, registry = pcall(require, "hive.agents.registry")
+  if ok_reg and registry and type(registry.get_builder_names) == "function" then
+    local names = registry.get_builder_names()
+    if #names == 0 then
+      return nil, "Agent Builder (agent_builder) is disabled for this chat/agent. Enable it in the agent picker (gm)."
+    end
+    if vim.tbl_contains(names, "agent_builder") then return "agent_builder", nil end
+    return names[1], nil
+  end
+
+  return "agent_builder", nil
+end
+
 ---Start a non-blocking `agent_builder` child-chat job for `parent_chat`.
 ---@param parent_chat table
 ---@param requests table[]
@@ -614,13 +804,8 @@ function M.start(parent_chat, requests)
     end
   end
 
-  local ok_ccfg, chat_config = pcall(require, "hive.agents.chat_config")
-  if ok_ccfg and chat_config and type(chat_config.get_allowed_subagents) == "function" then
-    local allowed_builder = chat_config.get_allowed_subagents(parent_bufnr, "builder")
-    if #allowed_builder == 0 then
-      return nil, "Agent Builder (agent_builder) is disabled for this chat/agent. Enable it in the agent picker (gm)."
-    end
-  end
+  local builder_name, builder_err = resolve_builder_name(parent_bufnr)
+  if not builder_name then return nil, builder_err end
 
   local snapshot = catalog.build_snapshot(parent_chat)
   if #(snapshot.presets or {}) == 0 then
@@ -632,6 +817,7 @@ function M.start(parent_chat, requests)
 
   local job = {
     job_id = job_id,
+    builder_name = builder_name,
     parent_chat = parent_chat,
     parent_bufnr = parent_bufnr,
     requests = vim.deepcopy(requests),
@@ -645,17 +831,20 @@ function M.start(parent_chat, requests)
     aug = nil,
     tool_count = 0,
     current_tool = nil,
+    tools_config_overrides = {},
+    last_completed = nil,
+    on_completed_cb = nil,
     start_time = vim.uv.hrtime(),
   }
 
   local child_chat = subagent.lifecycle.create_child_chat({
     parent_chat = parent_chat,
-    agent_name = "agent_builder",
+    agent_name = builder_name,
     model_type = "small",
   })
   if not child_chat or not child_chat.bufnr then
-    log_warn("[Builder Runner] Failed to create child chat for %s", job_id)
-    return nil, "Failed to create agent_builder chat"
+    log_warn("[Builder Runner] Failed to create child chat for %s (%s)", job_id, builder_name)
+    return nil, fmt("Failed to create %s chat", builder_name)
   end
 
   job.child_chat = child_chat
@@ -675,12 +864,12 @@ function M.start(parent_chat, requests)
   subagent.lifecycle.create_hierarchy_session({
     child_bufnr = child_chat.bufnr,
     parent_bufnr = parent_bufnr,
-    agent_name = "agent_builder",
+    agent_name = builder_name,
     description = build_job_description(requests),
     hidden = true,
   })
 
-  configure_child_chat(child_chat, parent_chat, snapshot, requests)
+  configure_child_chat(child_chat, parent_chat, snapshot, requests, builder_name, job.tools_config_overrides)
   setup_child_listeners(job)
   ensure_parent_cleanup(parent_bufnr)
 
@@ -720,6 +909,7 @@ end
 ---Clear all runner state (for tests).
 function M.clear_all()
   for _, job in pairs(_jobs) do
+    cleanup_job_callbacks(job)
     if job.aug then subagent.lifecycle.cleanup_listeners(job.aug) end
   end
   for _, aug in pairs(_parent_augs) do
