@@ -35,12 +35,28 @@ Track progress on multi-step tasks. Agents create task lists and update them as 
 
 Press `]T` to view the task list in a floating window, or `]t` to toggle a split view.
 
+### team
+
+Orchestrate a non-blocking, event-driven team of persistent teammates with DAG-validated task dependencies, peer/leader messaging, and optional advisory file locks.
+
+- **Fast path:** Spawn registered team presets (`team_worker`, `implementer`, `tester`, `validator`) via `preset`.
+- **Custom specialists:** Pair with `build_agent` to spawn user-approved `blueprint_id` specialists (`bp_1`, ...). Caller-supplied `tools` on `team` members are rejected.
+- **Commands:** `create`, `add_member`, `add_tasks`, `assign_task`, `create_task`, `update_task`, `send_message`, `list_tasks`, `read_inbox`, `status`, `shutdown`.
+
+See [Team & Swarm Orchestration](/guide/swarm) for full details.
+
+### build_agent
+
+Delegate assembly of one or more custom specialist teammate blueprints to the read-only `agent_builder` subagent.
+
+- Returns immediately with a background `job_id`.
+- `agent_builder` inspects the live catalog of tools, tool groups, MCP servers, enabled team presets, and `codecompanion-agentskills.nvim` skills, then queues validated proposals via `propose_agents` (internal to `agent_builder`).
+- You review and approve/reject proposals via `]c`, `:Hive approve`, or Chat Hub `gA`. Approved blueprints become immutable `blueprint_id` entries (`bp_1`, ...) for `team`.
+
 ### list_directory
 
 List directory contents with type indicators and optional depth/pattern filtering.
 
 ### swarm
 
-Orchestrate multiple persistent agents working in parallel on a shared task queue. Unlike `task` (fire-and-forget subagents), swarm agents coordinate via messages and file locking.
-
-Swarm is more powerful and more invasive than normal delegation. In the current beta, it should only be started when the user explicitly asks for a swarm.
+Thin, non-blocking compatibility shim over `team` (`start`, `status`, `add_tasks`, `send_message`, `stop`). Worker tools requested via `swarm` are capped to safe teammate tools. Prefer `team` and `build_agent` for new workflows.

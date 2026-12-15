@@ -6,9 +6,9 @@ Hive provides a multi-agent system where each agent has a specific role, tool se
 
 ### Build
 
-The default agent. Designed for implementation work — editing files, running commands, fixing errors, and writing code.
+The default agent. Designed for implementation work — editing files, running commands, fixing errors, writing code, and orchestrating persistent teams.
 
-**Tools available:** `run_command`, `get_diagnostics`, `task` (subagent delegation), `consult`, `ask_questions`, `todowrite`, `todoread`, `list_directory`, `swarm`
+**Tools available:** `read_file`, `grep_search`, `file_search`, `list_directory`, `edit_file`, `create_file`, `delete_file`, `run_command`, `get_diagnostics`, `task`, `consult`, `enter_plan_mode`, `read_plan_file`, `write_plan_file`, `exit_plan_mode`, `ask_questions`, `fetch_webpage`, `web_search`, `todowrite`, `todoread`, `team`, `build_agent`
 
 ### Plan
 
@@ -79,15 +79,29 @@ The `consult` tool lets agents get expert opinions from specialist advisors:
 
 Advisors read relevant files and provide informed guidance without making changes.
 
+## Team Presets & Agent Builder
+
+For multi-step or multi-file coordination, primary agents with `team` and `build_agent` access can spawn persistent teammates:
+
+| Preset / Agent | Kind | Purpose |
+|----------------|------|---------|
+| **team_worker** | `team` | General-purpose persistent teammate |
+| **implementer** | `team` | Focused implementation specialist |
+| **tester** | `team` | Test authoring and verification specialist |
+| **validator** | `team` | Read-only code review and verification specialist |
+| **agent_builder** | `builder` | Read-only specialist assembler (`propose_agents`) for custom toolsets & skills |
+
+Custom blueprints assembled by `agent_builder` are queued for your explicit approval via `]c`, `:Hive approve`, or Chat Hub `gA` before they can be spawned. See [Team & Swarm Orchestration](/guide/swarm) for details.
+
 ## Per-Chat Subagent & Model Picker (`gm` / `]m`)
 
 Press `gm` or `]m` in any CodeCompanion chat buffer to open the interactive agent & model picker (`snacks.picker`, with a `vim.ui.select` fallback when `snacks.nvim` is not installed).
 
-All `task` and `consult` agents are enabled by default. From the picker you can:
+All `task`, `consult`, `team`, and `builder` (`agent_builder`) agents are enabled by default. From the picker you can:
 
-- Restrict which `task`/`consult` agents are available in the current chat (`<Space>` / `<CR>`, with `<Tab>` multi-select). Changes immediately update the chat's `task`/`consult` tool schemas and show an `agents: N/M` badge in the winbar.
-- Override `adapter`, `model`, and `reasoning_effort` per agent (or for multiple `<Tab>`-selected agents) scoped to the current chat and its spawned subagent tree (`m` / `<M-m>`).
-- Switch **all** `task`/`consult` agents to the current chat's model in a single keypress (`p` / `<M-p>`), or pick one model for all agents (`M` / `<M-a>`).
+- Restrict which `task`, `consult`, `team`, and `builder` agents are available in the current chat (`<Space>` / `<CR>`, with `<Tab>` multi-select). Changes immediately update the chat's `task`, `consult`, `team`, and `build_agent` tool schemas and show an `agents: N/M` badge in the winbar.
+- Override `adapter`, `model`, and `reasoning_effort` per agent (or for multiple `<Tab>`-selected agents) scoped to the current chat and its spawned subagent/team tree (`m` / `<M-m>`).
+- Switch **all** `task`, `consult`, `team`, and `builder` agents to the current chat's model in a single keypress (`p` / `<M-p>`), or pick one model for all agents (`M` / `<M-a>`).
 - Clear an individual agent's override (`x` / `<M-x>`) or reset all restrictions and overrides for the chat (`r` / `<M-r>`).
 
 ## Custom Agents
