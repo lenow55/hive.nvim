@@ -1592,21 +1592,21 @@ T["builder_workflow"]["hive.builder facade handles setup() safely and delegates 
     package.loaded["hive.utils.notify"] = function() end
 
     local hive_config = require("hive.config")
-    hive_config.setup({})
-
-    local builder = require("hive.builder")
-    -- Without approve_blueprints in config.lua yet: setup() is a safe no-op
-    builder.setup()
-    local keymap_before = package.loaded["codecompanion.config"].interactions.chat.keymaps.approve_blueprints
-
-    -- When approve_blueprints is configured: setup() registers chat keymap
+    -- When approve_blueprints is disabled/absent: setup() is a safe no-op
     hive_config.setup({
       agents = {
         keymap = {
-          approve_blueprints = { modes = { n = "]c" }, desc = "Review pending agent blueprints" },
+          approve_blueprints = false,
         },
       },
     })
+
+    local builder = require("hive.builder")
+    builder.setup()
+    local keymap_before = package.loaded["codecompanion.config"].interactions.chat.keymaps.approve_blueprints
+
+    -- With default config: setup() registers ]c chat keymap
+    hive_config.setup({})
     builder.setup()
     local keymap_after = package.loaded["codecompanion.config"].interactions.chat.keymaps.approve_blueprints
 
@@ -1661,6 +1661,225 @@ T["builder_workflow"]["hive.builder facade handles setup() safely and delegates 
   expect.equality(res.has_callback, true)
   expect.equality(res.pending_before, 1)
   expect.equality(res.pending_after, 0)
+end
+
+T["builder_workflow"]["config defaults include approve_blueprints (]c & custom prefix), builder/team tools, team_coalesce_ms=250, and keymap_help"] = function()
+  local res = child.lua([[
+    package.loaded["codecompanion.config"] = {
+      interactions = {
+        chat = {
+          keymaps = {},
+          tools = { groups = {} },
+        },
+        shared = { editor_context = { opts = {} }, rules = { opts = {} } },
+      },
+    }
+
+    local config = require("hive.config")
+    local default_approve = vim.deepcopy(config.defaults.agents.keymap.approve_blueprints)
+
+    config.setup({
+      agents = {
+        keymap = {
+          prefix = "<leader>h",
+        },
+      },
+    })
+    local custom_modes = config.keymap_modes("approve_blueprints")
+
+    config.setup({})
+    require("hive.builder").setup()
+    local keymap_help = require("hive.keymap_help")
+    keymap_help.open()
+    local help_buf = nil
+    for _, b in ipairs(vim.api.nvim_list_bufs()) do
+      if vim.api.nvim_buf_is_valid(b) and vim.bo[b].filetype == "codecompanion-keymap-help" then
+        help_buf = b
+      end
+    end
+    local help_lines = help_buf and vim.api.nvim_buf_get_lines(help_buf, 0, -1, false) or {}
+    keymap_help.close()
+
+    return {
+      default_approve = default_approve,
+      custom_modes = custom_modes,
+      has_auto_open_top = config.defaults.auto_open_approval ~= nil,
+      has_auto_open_tools = config.defaults.tools.auto_open_approval ~= nil,
+      has_auto_open_agents = config.defaults.agents.auto_open_approval ~= nil,
+      build_agent_enabled = config.defaults.tools.build_agent and config.defaults.tools.build_agent.enabled,
+      propose_agents_enabled = config.defaults.tools.propose_agents and config.defaults.tools.propose_agents.enabled,
+      block_task_enabled = config.defaults.tools.block_task and config.defaults.tools.block_task.enabled,
+      send_message_enabled = config.defaults.tools.send_message and config.defaults.tools.send_message.enabled,
+      team_enabled = config.defaults.tools.team and config.defaults.tools.team.enabled,
+      swarm_enabled = config.defaults.tools.swarm and config.defaults.tools.swarm.enabled,
+      team_coalesce_ms = config.defaults.tools.team_coalesce_ms,
+      help_text = table.concat(help_lines, "\n"),
+    }
+  ]])
+
+  expect.equality(res.default_approve, {
+    modes = { n = "]c" },
+    desc = "Review pending agent blueprints",
+  })
+  expect.equality(res.custom_modes, { n = "<leader>hc" })
+  expect.equality(res.has_auto_open_top, false)
+  expect.equality(res.has_auto_open_tools, false)
+  expect.equality(res.has_auto_open_agents, false)
+  expect.equality(res.build_agent_enabled, true)
+  expect.equality(res.propose_agents_enabled, true)
+  expect.equality(res.block_task_enabled, true)
+  expect.equality(res.send_message_enabled, true)
+  expect.equality(res.team_enabled, true)
+  expect.equality(res.swarm_enabled, true)
+  expect.equality(res.team_coalesce_ms, 250)
+  expect.equality(res.help_text:find("]c", 1, true) ~= nil, true)
+  expect.equality(res.help_text:find("Review pending agent blueprints", 1, true) ~= nil, true)
+end
+
+T["builder_workflow"]["navigation winbar renders blueprints: N when pending > 0 and omits when 0"] = function()
+  local res = child.lua([[
+    package.loaded["codecompanion.utils.log"] = {
+      debug = function() end,
+      info = function() end,
+      warn = function() end,
+      error = function() end,
+      trace = function() end,
+    }
+    package.loaded["codecompanion.config"] = {
+      constants = { SYSTEM_ROLE = "system", USER_ROLE = "user", LLM_ROLE = "llm" },
+      interactions = { chat = { tools = { groups = {} } } },
+    }
+    package.loaded["hive.spinner"] = {
+      get_winbar_segment = function() return nil end,
+    }
+    package.loaded["hive.tools.subagent.approval"] = {
+      is_enabled = function() return false end,
+      get_mode = function() return "ask" end,
+    }
+
+    local hierarchy = require("hive.agents.hierarchy")
+    local navigation = require("hive.agents.navigation")
+    local catalog = require("hive.builder.catalog")
+    local blueprints = require("hive.builder.blueprints")
+    hierarchy.clear()
+    blueprints.clear_all()
+
+    local bufnr = vim.api.nvim_create_buf(false, true)
+    vim.cmd("noautocmd buffer " .. bufnr)
+    local winid = vim.api.nvim_get_current_win()
+    hierarchy.create_session({ bufnr = bufnr, agent_name = "build", agent_type = "agent" })
+
+    navigation.setup_winbar(bufnr, true)
+    vim.wait(50, function() return vim.wo[winid].winbar ~= "" end)
+    local wb_initial = vim.wo[winid].winbar
+
+    local chat = {
+      bufnr = bufnr,
+      adapter = { name = "openai", schema = { model = { default = "gpt-5" } } },
+      tools = {
+        refresh = function(self)
+          self.tools_config = { read_file = { description = "Read" }, groups = {} }
+          return self
+        end,
+      },
+      add_buf_message = function() end,
+      add_message = function() end,
+      submit = function() end,
+    }
+    local snap = catalog.build_snapshot(chat)
+    blueprints.enqueue_batch(chat, {
+      {
+        name = "bp_one",
+        role = "Worker 1",
+        base_preset = "implementer",
+        tools = { "read_file" },
+        skills = {},
+        system_prompt = "Work 1.",
+      },
+      {
+        name = "bp_two",
+        role = "Worker 2",
+        base_preset = "tester",
+        tools = { "read_file" },
+        skills = {},
+        system_prompt = "Work 2.",
+      },
+    }, snap)
+
+    navigation.refresh_winbar(bufnr)
+    vim.wait(50, function() return vim.wo[winid].winbar:find("blueprints:", 1, true) ~= nil end)
+    local wb_pending = vim.wo[winid].winbar
+
+    blueprints.clear(bufnr)
+    navigation.refresh_winbar(bufnr)
+    vim.wait(50, function() return vim.wo[winid].winbar:find("blueprints:", 1, true) == nil end)
+    local wb_cleared = vim.wo[winid].winbar
+
+    return {
+      wb_initial = wb_initial,
+      wb_pending = wb_pending,
+      wb_cleared = wb_cleared,
+    }
+  ]])
+
+  expect.equality(res.wb_initial:find("blueprints:", 1, true) == nil, true)
+  expect.equality(res.wb_pending:find("blueprints: 2", 1, true) ~= nil, true)
+  expect.equality(res.wb_cleared:find("blueprints:", 1, true) == nil, true)
+end
+
+T["builder_workflow"][":Hive approve opens hive.builder.open_approval(current_chat) and warns when no chat active"] = function()
+  local res = child.lua([[
+    local notifications = {}
+    package.loaded["hive.utils.notify"] = function(msg, level)
+      table.insert(notifications, { msg = msg, level = level })
+    end
+
+    local active_chat = nil
+    package.loaded["codecompanion.interactions.chat"] = {
+      buf_get_chat = function()
+        return active_chat
+      end,
+    }
+    package.loaded["hive"] = {
+      is_initialized = function() return true end,
+      setup = function() end,
+    }
+
+    local opened_with = {}
+    package.loaded["hive.builder"] = {
+      open_approval = function(chat)
+        table.insert(opened_with, chat)
+      end,
+    }
+
+    vim.g.loaded_hive = nil
+    vim.cmd("source plugin/hive.lua")
+
+    local completions = vim.fn.getcompletion("Hive ap", "cmdline")
+
+    vim.cmd("Hive approve")
+    local count_without_chat = #opened_with
+    local warn_without_chat = notifications[#notifications] and notifications[#notifications].msg or ""
+
+    active_chat = { bufnr = 777, tag = "current_chat" }
+    vim.cmd("Hive approve")
+
+    return {
+      completions = completions,
+      count_without_chat = count_without_chat,
+      warn_without_chat = warn_without_chat,
+      count_with_chat = #opened_with,
+      opened_bufnr = opened_with[1] and opened_with[1].bufnr or nil,
+      opened_tag = opened_with[1] and opened_with[1].tag or nil,
+    }
+  ]])
+
+  expect.equality(vim.tbl_contains(res.completions, "approve"), true)
+  expect.equality(res.count_without_chat, 0)
+  expect.equality(res.warn_without_chat:find("No active chat buffer", 1, true) ~= nil, true)
+  expect.equality(res.count_with_chat, 1)
+  expect.equality(res.opened_bufnr, 777)
+  expect.equality(res.opened_tag, "current_chat")
 end
 
 return T

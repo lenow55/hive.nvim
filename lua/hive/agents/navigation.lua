@@ -51,8 +51,12 @@ local function build_winbar(bufnr)
 
   local session = hierarchy.get_session(bufnr)
   local agent_name = agents.active(bufnr)
+  local ok_builder, builder = pcall(require, "hive.builder")
+  local pending_blueprints = (ok_builder and builder and type(builder.pending_count) == "function")
+      and (builder.pending_count(bufnr) or 0)
+    or 0
 
-  if not session and not agent_name and not inherit_enabled then return nil end
+  if not session and not agent_name and not inherit_enabled and pending_blueprints == 0 then return nil end
 
   local parts = {}
 
@@ -99,6 +103,10 @@ local function build_winbar(bufnr)
   if ok_chat_cfg and type(chat_config.get_restriction_counts) == "function" then
     local enabled, total, is_restricted = chat_config.get_restriction_counts(bufnr)
     if is_restricted then table.insert(parts, fmt("%%#DiagnosticWarn#agents: %d/%d%%*", enabled, total)) end
+  end
+
+  if pending_blueprints > 0 then
+    table.insert(parts, fmt("%%#DiagnosticWarn#blueprints: %d%%*", pending_blueprints))
   end
 
   if #parts == 0 then return nil end

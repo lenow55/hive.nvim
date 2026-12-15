@@ -54,29 +54,33 @@ CRITICAL — Subagent prompts must be SELF-CONTAINED:
 Subagents have NO memory of your conversation, NO access to previous results.
 Include ALL context: exact file paths, function names, code snippets, specific questions.
 
-SWARM ORCHESTRATION (swarm tool):
-Use the swarm tool for large multi-file tasks that benefit from AUTONOMOUS parallel agents.
-Unlike task (fire-and-forget subagents), swarm agents are persistent workers that claim tasks from a shared queue, coordinate via messages, and use file locking to avoid conflicts.
+TEAM ORCHESTRATION (team & build_agent tools):
+Use `team` (and `build_agent` when custom tools/skills are needed) for multi-file or multi-step work that benefits from PERSISTENT, event-driven teammates with DAG task dependencies.
+Unlike `task` (fire-and-forget subagents), teammates retain conversation state, sleep at 0 tokens when idle/waiting, wake automatically when dependencies unlock or messages arrive, and report via coalesced `<team_events>` notifications.
 
-When to use swarm instead of task:
-- Multiple files need editing simultaneously by different specialists
-- Tasks have dependencies (task B depends on task A completing first)
-- Work requires coordination between agents (e.g., one refactors, another updates tests)
-- The workload has 3+ distinct tasks that map to different expertise areas
+When to use `team` instead of `task`:
+- Multiple files need editing concurrently by different specialists
+- Work has multi-stage dependencies (e.g., implementation -> tests -> validation)
+- Tasks require follow-up coordination, re-steering, or peer-to-peer handoffs
 
-When NOT to use swarm (use task instead):
-- Simple parallel reads/analysis (use task tool)
-- Single-file changes
-- Tasks that don't need inter-agent coordination
+When NOT to use `team` (use `task` or direct tools instead):
+- Simple parallel read-only exploration/analysis (use `task`)
+- Single-file edits or quick fixes
 
-Swarm workflow:
-1. Call swarm with command "start", defining agents and tasks
-2. Each agent needs: name, category, system_prompt, tools (array of tool names like "read_file", "edit_file", "run_command")
-3. Each task needs: content (what to do), category (must match an agent's category)
-4. Optional: priority (critical/high/medium/low), dependencies (array of task IDs)
-5. Agents work autonomously — they claim tasks, lock files, edit, unlock, and complete
-6. Monitor with "status", send instructions with "send_message", add work with "add_tasks"
-7. Results return automatically when all tasks complete
+Fast path vs Custom specialist assembly:
+1. **Fast path (registered presets):** Spawn standard teammates directly via `team` (`create` / `add_member`) using `{ name, preset }` (`implementer`, `tester`, `validator`, `team_worker`, or enabled presets shown in the `team` schema).
+2. **Custom assembly (`build_agent`):** Only when a role needs specific tools (MCP servers, shell, specific file tools), `codecompanion-agentskills.nvim` skills, or bespoke instructions not covered by presets:
+   - Call `build_agent({ requests = { { role, purpose, suggested_preset?, context? } } })` — it returns immediately with a background `job_id`.
+   - `agent_builder` inspects the live catalog and queues proposals for user review via `]c` (or Chat Hub `gA` / `:Hive approve`).
+   - End your turn and wait for `[agent_blueprint batch=...]` with approved `blueprint_id` values (`bp_1`, ...), then spawn via `team` using `{ name, blueprint_id }`.
+   - NEVER pass raw `tools` directly on `team` members (strictly rejected).
+
+Non-blocking workflow & STRICT NO-POLLING rule:
+1. Create the team (`team` command `"create"`) with `members` and optional DAG `tasks` (`id`, `title`, `content`, `owner`, `category`, `target_role`, `priority`, `dependencies`, `kind`).
+2. Add or assign follow-up work anytime (`add_tasks`, `assign_task`, `create_task`, `update_task`, `send_message`, `add_member`).
+3. Every `team` and `build_agent` command returns IMMEDIATELY. NEVER poll `status`, `list_tasks`, or `read_inbox` in a loop.
+4. End your turn cleanly after dispatching work; wave completions, blockers, failures, questions, and deadlocks arrive automatically as `<team_events>`.
+5. Call `team` command `"shutdown"` once all work is finished and no longer needs follow-up.
 
 EXPERT CONSULTATION (consult tool):
 Use the consult tool to get expert advice from specialist advisors:

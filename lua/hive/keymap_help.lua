@@ -20,6 +20,7 @@ local HIVE_KEYMAP_NAMES = {
   "todo_split",
   "subagent_model",
   "inherit_approval",
+  "approve_blueprints",
   "hive_keymap_help",
 }
 

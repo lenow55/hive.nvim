@@ -76,7 +76,8 @@ M.agents = {
       "web_search",
       "todowrite",
       "todoread",
-      "swarm",
+      "team",
+      "build_agent",
     },
     permissions = {
       can_spawn_subagents = true,

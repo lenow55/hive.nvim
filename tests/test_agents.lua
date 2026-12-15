@@ -506,4 +506,228 @@ T["agents"]["plan tools write read and exit back to build"] = function()
   expect.equality(summary.exit_mentions_workflow, true)
 end
 
+T["agents"]["build agent toolset contains team and build_agent without swarm, syncs schemas, and prompts describe non-blocking team workflow"] = function()
+  local summary = child.lua([[
+    local registry = require("hive.agents.registry")
+    local agents = require("hive.agents")
+    local cc_config = package.loaded["codecompanion.config"]
+
+    local build_tools = registry.get_tools("build")
+    local chat = _G.new_chat(107, "model-a")
+    agents.activate("build", chat, { silent = true })
+
+    package.loaded["hive.agents.prompts"] = nil
+    local prompts = require("hive.agents.prompts")
+    prompts.clear_cache()
+
+    local default_prompt = prompts.get("build", {
+      adapter = { name = "anthropic", schema = { model = { default = "claude-sonnet-4" } } },
+    }) or ""
+    local openai_prompt = prompts.get("build", {
+      adapter = { name = "openai", schema = { model = { default = "gpt-5" } } },
+    }) or ""
+
+    return {
+      build_tools = build_tools,
+      in_use_team = chat.tool_registry.in_use.team == true,
+      in_use_build_agent = chat.tool_registry.in_use.build_agent == true,
+      in_use_swarm = chat.tool_registry.in_use.swarm == true,
+      registered_team = cc_config.interactions.chat.tools.team ~= nil,
+      registered_build_agent = cc_config.interactions.chat.tools.build_agent ~= nil,
+      team_schema_name = chat.tool_registry.schemas["<tool>team</tool>"]
+        and chat.tool_registry.schemas["<tool>team</tool>"]["function"]
+        and chat.tool_registry.schemas["<tool>team</tool>"]["function"].name,
+      build_agent_schema_name = chat.tool_registry.schemas["<tool>build_agent</tool>"]
+        and chat.tool_registry.schemas["<tool>build_agent</tool>"]["function"]
+        and chat.tool_registry.schemas["<tool>build_agent</tool>"]["function"].name,
+      default_prompt = default_prompt,
+      openai_prompt = openai_prompt,
+    }
+  ]])
+
+  expect.equality(vim.tbl_contains(summary.build_tools, "team"), true)
+  expect.equality(vim.tbl_contains(summary.build_tools, "build_agent"), true)
+  expect.equality(vim.tbl_contains(summary.build_tools, "swarm"), false)
+  expect.equality(summary.in_use_team, true)
+  expect.equality(summary.in_use_build_agent, true)
+  expect.equality(summary.in_use_swarm, false)
+  expect.equality(summary.registered_team, true)
+  expect.equality(summary.registered_build_agent, true)
+  expect.equality(summary.team_schema_name, "team")
+  expect.equality(summary.build_agent_schema_name, "build_agent")
+
+  for _, prompt in ipairs({ summary.default_prompt, summary.openai_prompt }) do
+    expect.equality(prompt:find("SWARM ORCHESTRATION", 1, true) == nil, true)
+    expect.equality(prompt:find("TEAM ORCHESTRATION", 1, true) ~= nil, true)
+    expect.equality(prompt:find("build_agent", 1, true) ~= nil, true)
+    expect.equality(prompt:find("blueprint_id", 1, true) ~= nil, true)
+    expect.equality(prompt:find("]c", 1, true) ~= nil, true)
+    expect.equality(prompt:find("<team_events>", 1, true) ~= nil, true)
+    expect.equality(prompt:lower():find("poll", 1, true) ~= nil, true)
+  end
+end
+
+T["agents"]["setup registers approve_blueprints keymap, clears blueprints on CodeCompanionChatClosed, and updates gd debug output"] = function()
+  local summary = child.lua([[
+    local hive_config = require("hive.config")
+    local cc_config = package.loaded["codecompanion.config"]
+    cc_config.interactions.chat.keymaps = {
+      debug = { modes = { n = "gd" }, description = "Debug" },
+    }
+
+    -- Default prefix: ]c
+    hive_config.setup({})
+    local agents = require("hive.agents")
+    agents.setup({
+      load_default_agents = false,
+      load_cwd_agents = false,
+    })
+    local default_km = vim.deepcopy(cc_config.interactions.chat.keymaps.approve_blueprints)
+
+    -- Custom prefix: \c
+    cc_config.interactions.chat.keymaps = {
+      debug = { modes = { n = "gd" }, description = "Debug" },
+    }
+    hive_config.setup({
+      agents = {
+        keymap = { prefix = "\\" },
+      },
+    })
+    agents.setup({
+      load_default_agents = false,
+      load_cwd_agents = false,
+    })
+    local custom_km = vim.deepcopy(cc_config.interactions.chat.keymaps.approve_blueprints)
+
+    -- Keymap callback delegates to hive.builder.open_approval(chat)
+    local builder = require("hive.builder")
+    local orig_open_approval = builder.open_approval
+    local opened_for = nil
+    builder.open_approval = function(c)
+      opened_for = c
+    end
+    local chat_bufnr = vim.api.nvim_create_buf(false, true)
+    local km_chat = _G.new_chat(chat_bufnr, "model-a")
+    custom_km.callback(km_chat)
+    builder.open_approval = orig_open_approval
+
+    -- Pending + approved blueprints and CodeCompanionChatClosed cleanup
+    local blueprints = require("hive.builder.blueprints")
+    blueprints.clear_all()
+    km_chat.tools = {
+      refresh = function(self)
+        self.tools_config = { read_file = { description = "Read file" }, groups = {} }
+        return self
+      end,
+    }
+    local snap = require("hive.builder.catalog").build_snapshot(km_chat)
+    local batch = assert(blueprints.enqueue_batch(km_chat, {
+      {
+        name = "bp_one",
+        role = "Role 1",
+        base_preset = "implementer",
+        tools = { "read_file" },
+        skills = {},
+        system_prompt = "Work 1",
+      },
+      {
+        name = "bp_two",
+        role = "Role 2",
+        base_preset = "tester",
+        tools = { "read_file" },
+        skills = {},
+        system_prompt = "Work 2",
+      },
+    }, snap))
+    assert(blueprints.approve(km_chat.bufnr, batch.pending_ids[1]))
+
+    -- gd debug window injects Active Team + Blueprints summary
+    agents.activate("build", km_chat, { silent = true })
+    km_chat.debug = function()
+      return { model = "model-a" }, {}
+    end
+
+    local debug_buf = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_buf_set_lines(debug_buf, 0, -1, false, {
+      "-- Buffer Number: " .. tostring(chat_bufnr),
+      "-- Adapter: test_adapter",
+    })
+    package.loaded["codecompanion.interactions.chat.debug"] = {
+      new = function()
+        return {
+          bufnr = debug_buf,
+          render = function() end,
+        }
+      end,
+    }
+
+    local orig_team_mod = package.loaded["hive.team"]
+    package.loaded["hive.team"] = {
+      get_active = function(b)
+        if b == km_chat.bufnr then
+          return {
+            state = { name = "alpha", status = "active" },
+            get_status = function()
+              return {
+                id = "team_1",
+                name = "alpha",
+                status = "active",
+                members = { dev = { status = "running" }, qa = { status = "idle" } },
+                tasks = { pending = 0, assigned = 1, in_progress = 1, blocked = 0, completed = 2, cancelled = 0 },
+              }
+            end,
+          }
+        end
+      end,
+    }
+    cc_config.interactions.chat.keymaps.debug.callback(km_chat)
+    package.loaded["hive.team"] = orig_team_mod
+
+    local debug_lines = vim.api.nvim_buf_get_lines(debug_buf, 0, -1, false)
+
+    local clear_calls = {}
+    local orig_clear = builder.clear
+    builder.clear = function(b)
+      table.insert(clear_calls, b)
+      return orig_clear(b)
+    end
+    local pending_before_close = blueprints.pending_count(km_chat.bufnr)
+    local approved_before_close = #blueprints.list_approved(km_chat.bufnr)
+
+    vim.api.nvim_exec_autocmds("User", {
+      pattern = "CodeCompanionChatClosed",
+      data = { bufnr = km_chat.bufnr },
+    })
+
+    local pending_after_close = blueprints.pending_count(km_chat.bufnr)
+    local approved_after_close = #blueprints.list_approved(km_chat.bufnr)
+    builder.clear = orig_clear
+
+    return {
+      chat_bufnr = chat_bufnr,
+      default_modes = default_km and default_km.modes,
+      custom_modes = custom_km and custom_km.modes,
+      opened_bufnr = opened_for and opened_for.bufnr,
+      debug_text = table.concat(debug_lines, "\n"),
+      clear_calls = clear_calls,
+      pending_before_close = pending_before_close,
+      approved_before_close = approved_before_close,
+      pending_after_close = pending_after_close,
+      approved_after_close = approved_after_close,
+    }
+  ]])
+
+  expect.equality(summary.default_modes, { n = "]c" })
+  expect.equality(summary.custom_modes, { n = "\\c" })
+  expect.equality(summary.opened_bufnr, summary.chat_bufnr)
+  expect.equality(summary.debug_text:find('-- Active Team: "alpha"', 1, true) ~= nil, true)
+  expect.equality(summary.debug_text:find("members=2", 1, true) ~= nil, true)
+  expect.equality(summary.debug_text:find("-- Blueprints: 1 pending, 1 approved", 1, true) ~= nil, true)
+  expect.equality(summary.pending_before_close, 1)
+  expect.equality(summary.approved_before_close, 1)
+  expect.equality(vim.tbl_contains(summary.clear_calls, summary.chat_bufnr), true)
+  expect.equality(summary.pending_after_close, 0)
+  expect.equality(summary.approved_after_close, 0)
+end
+
 return T
