@@ -7,6 +7,7 @@ export default defineConfig({
   description:
     "Multi-agent orchestration for Neovim, built on Codecompanion.nvim",
   base: BASE_PATH,
+  srcExclude: ["superpowers/**"],
 
   head: [["link", { rel: "icon", href: `${BASE_PATH}favicon.ico` }]],
 
