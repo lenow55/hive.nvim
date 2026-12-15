@@ -33,6 +33,13 @@ function M.get_active(bufnr)
   return runtime_mod().TeamRuntime.get_active(bufnr)
 end
 
+---@param bufnr number
+---@return Hive.TeamRuntime|nil
+---@return string|nil
+function M.get_by_member_bufnr(bufnr)
+  return runtime_mod().TeamRuntime.get_by_member_bufnr(bufnr)
+end
+
 ---@return table<string, table>
 function M.get_worker_tools()
   return worker_mod().get_all()

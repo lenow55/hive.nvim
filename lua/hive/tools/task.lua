@@ -1600,7 +1600,7 @@ local function build_task_description(allowed_names)
   end
 
   local registry = require("hive.agents.registry")
-  local roster = registry.subagent_roster({ advisor = false, swarm = false, team = false }, allowed_names)
+  local roster = registry.subagent_roster({ advisor = false, swarm = false, team = false, builder = false }, allowed_names)
 
   local lines = {
     "Delegate one or more tasks to specialized subagents. Each subagent runs in its own context with focused tools and returns results when complete.",

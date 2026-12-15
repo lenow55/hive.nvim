@@ -47,11 +47,15 @@ local uv = vim.uv
 ---@field name string
 ---@field type? Hive.AgentType
 ---@field is_advisor? boolean
+---@field is_team? boolean
+---@field is_builder? boolean
 ---@field description? string
 ---@field adapter? string
 ---@field model? string
 ---@field reasoning_effort? string
 ---@field subagents? string[]
+---@field team_presets? string[]
+---@field skills? string[]
 ---@field source_path? string
 ---@field tools? string[]
 ---@field permissions? Hive.AgentPermissions
@@ -137,29 +141,34 @@ local function trim_nonempty(value)
   return trimmed ~= "" and trimmed or nil
 end
 
----Check whether raw frontmatter YAML explicitly wrote `subagents: []`.
+---Check whether raw frontmatter YAML explicitly wrote `<key>: []`.
 ---@param frontmatter_yaml string|nil
+---@param key string
 ---@return boolean
-local function has_explicit_empty_subagents(frontmatter_yaml)
+local function has_explicit_empty_list(frontmatter_yaml, key)
   if type(frontmatter_yaml) ~= "string" then return false end
+  local escaped_key = vim.pesc(key)
+  local pat_end = "^%s*" .. escaped_key .. ":%s*%[%s*%]%s*$"
+  local pat_comment = "^%s*" .. escaped_key .. ":%s*%[%s*%]%s*#"
   for line in vim.gsplit(frontmatter_yaml, "\n", { plain = true }) do
-    if line:match("^%s*subagents:%s*%[%s*%]%s*$") or line:match("^%s*subagents:%s*%[%s*%]%s*#") then return true end
+    if line:match(pat_end) or line:match(pat_comment) then return true end
   end
   return false
 end
 
----Normalize frontmatter `subagents` list into trimmed lowercase names.
----Returns nil when omitted or left bare (`subagents:` with no value, which
----CodeCompanion's YAML parser decodes as `{}`), `{}` only for explicit `subagents: []`,
+---Normalize a frontmatter allowlist (`subagents` or `team_presets`) into trimmed lowercase names.
+---Returns nil when omitted or left bare (`<key>:` with no value, which
+---CodeCompanion's YAML parser decodes as `{}`), `{}` only for explicit `<key>: []`,
 ---or a normalized string list.
 ---@param raw any
 ---@param frontmatter_yaml string|nil
+---@param key string
 ---@return string[]|nil
-local function normalize_subagents(raw, frontmatter_yaml)
+local function normalize_allowlist(raw, frontmatter_yaml, key)
   if raw == nil or type(raw) ~= "table" then return nil end
 
   if next(raw) == nil then
-    if has_explicit_empty_subagents(frontmatter_yaml) then return {} end
+    if has_explicit_empty_list(frontmatter_yaml, key) then return {} end
     return nil
   end
 
@@ -171,6 +180,22 @@ local function normalize_subagents(raw, frontmatter_yaml)
     end
   end
   return normalized
+end
+
+---Normalize a list of names (such as `skills`) while preserving original case and hyphenation.
+---@param raw any
+---@return string[]|nil
+local function normalize_name_list(raw)
+  if type(raw) ~= "table" or next(raw) == nil then return nil end
+
+  local normalized = {}
+  for _, item in ipairs(raw) do
+    if type(item) == "string" then
+      local trimmed = vim.trim(item)
+      if trimmed ~= "" then table.insert(normalized, trimmed) end
+    end
+  end
+  return #normalized > 0 and normalized or nil
 end
 
 ---Parse a single markdown file into an agent definition
@@ -189,11 +214,15 @@ function M.parse_file(path)
     name = frontmatter.name,
     type = frontmatter.type or "agent",
     is_advisor = frontmatter.is_advisor == true,
+    is_team = frontmatter.is_team == true,
+    is_builder = frontmatter.is_builder == true,
     description = frontmatter.description,
     adapter = trim_nonempty(frontmatter.adapter),
     model = trim_nonempty(frontmatter.model),
     reasoning_effort = trim_nonempty(frontmatter.reasoning_effort),
-    subagents = normalize_subagents(frontmatter.subagents, frontmatter_yaml),
+    subagents = normalize_allowlist(frontmatter.subagents, frontmatter_yaml, "subagents"),
+    team_presets = normalize_allowlist(frontmatter.team_presets, frontmatter_yaml, "team_presets"),
+    skills = normalize_name_list(frontmatter.skills),
     source_path = path,
     tools = frontmatter.tools,
     permissions = frontmatter.permissions,
@@ -249,11 +278,15 @@ function M.register_from_dir(dir)
       type = agent.type,
       name = agent.name,
       is_advisor = agent.is_advisor,
+      is_team = agent.is_team,
+      is_builder = agent.is_builder,
       description = agent.description,
       adapter = agent.adapter,
       model = agent.model,
       reasoning_effort = agent.reasoning_effort,
       subagents = agent.subagents,
+      team_presets = agent.team_presets,
+      skills = agent.skills,
       source_path = agent.source_path,
       tools = agent.tools,
       permissions = agent.permissions,

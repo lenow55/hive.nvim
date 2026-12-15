@@ -364,6 +364,22 @@ local subcommands = {
     end,
   },
 
+  ---Review pending agent blueprints for current chat
+  approve = {
+    impl = function()
+      local hive = require("hive")
+      if not hive.is_initialized() then hive.setup() end
+
+      local chat = _current_chat()
+      if not chat then
+        notify("No active chat buffer", vim.log.levels.WARN)
+        return
+      end
+
+      require("hive.builder").open_approval(chat)
+    end,
+  },
+
   ---Configure models for subagents and advisors
   ---Usage: :Hive model              (show current config)
   ---       :Hive model small <spec> (set small model)

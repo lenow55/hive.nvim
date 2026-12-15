@@ -91,7 +91,7 @@ local HL = {
 -- ============================================================================
 
 ---@class Hive.HubEntry
----@field kind "parent"|"child"|"inline"
+---@field kind "parent"|"child"|"inline"|"blueprints"
 ---@field bufnr? number
 ---@field line_start number  First line index (0-based) for this entry
 
@@ -231,6 +231,27 @@ function ChatHub:_open_selected()
   if not entry or not entry.bufnr then return end
   if not api.nvim_buf_is_valid(entry.bufnr) then return end
 
+  if entry.kind == "blueprints" then
+    local parent_chat = nil
+    for _, mod_name in ipairs({ "codecompanion", "codecompanion.interactions.chat" }) do
+      local ok_mod, mod = pcall(require, mod_name)
+      if ok_mod and type(mod.buf_get_chat) == "function" then
+        local target_ok, chat = pcall(mod.buf_get_chat, entry.bufnr)
+        if target_ok and chat then
+          parent_chat = chat
+          break
+        end
+      end
+    end
+    if parent_chat then
+      local ok_builder, builder = pcall(require, "hive.builder")
+      if ok_builder and builder and type(builder.open_approval) == "function" then
+        builder.open_approval(parent_chat)
+      end
+    end
+    return
+  end
+
   local ok, codecompanion = pcall(require, "codecompanion")
   if not ok then return end
 
@@ -257,6 +278,7 @@ function ChatHub:_close_selected()
   if #self.entries == 0 then return end
   local entry = self.entries[self.cursor_idx]
   if not entry or not entry.bufnr then return end
+  if entry.kind == "blueprints" then return end
   if not api.nvim_buf_is_valid(entry.bufnr) then return end
 
   local ok, codecompanion = pcall(require, "codecompanion")
@@ -489,6 +511,12 @@ function ChatHub:_discover_chats()
       end
     end
 
+    local pending_blueprints = 0
+    local ok_builder, builder = pcall(require, "hive.builder")
+    if ok_builder and builder and type(builder.pending_count) == "function" then
+      pending_blueprints = builder.pending_count(bufnr) or 0
+    end
+
     table.insert(parents, {
       bufnr = bufnr,
       label = label,
@@ -501,6 +529,7 @@ function ChatHub:_discover_chats()
       duration_ms = state_parent and state_parent.duration_ms,
       completed_at = state_parent and state_parent.completed_at,
       current_tool = state_parent and state_parent.current_tool,
+      pending_blueprints = pending_blueprints,
       children = children,
     })
 
@@ -872,6 +901,20 @@ function ChatHub:_render()
     -- Status line (omitted when idle)
     local status_segs = self:_build_status_line(parent)
     if status_segs then table.insert(all_lines, { text = nil, segments = status_segs }) end
+
+    -- Pending blueprints awaiting approval (selectable)
+    if (parent.pending_blueprints or 0) > 0 then
+      local n = parent.pending_blueprints
+      local noun = n == 1 and "blueprint" or "blueprints"
+      table.insert(all_lines, {
+        text = nil,
+        segments = {
+          { text = "  ", hl = HL.EMPTY },
+          { text = fmt("⏳ %d %s awaiting approval", n, noun), hl = HL.STATUS_ACTIVE },
+        },
+        entry = { kind = "blueprints", bufnr = parent.bufnr },
+      })
+    end
 
     -- Children (skip when parent is folded)
     if not self.folded[parent.bufnr] then

@@ -986,7 +986,7 @@ T["Approvals API"]["keymaps.yolo_mode and keymaps.clear_approvals dispatch throu
 end
 
 -- ============================================================================
--- Adapters UI, Schema, Settings & Per-Chat ToolRegistry Schemas (v20.4.0)
+-- Adapters UI, Schema, Settings & Per-Chat ToolRegistry Schemas (v20.6.0)
 -- ============================================================================
 
 T["Adapters UI and Schema"] = new_set()
@@ -1037,6 +1037,281 @@ T["Adapters UI and Schema"]["Chat exposes apply_settings and ToolRegistry uses <
   local r2 = ToolRegistry.new({ chat = { bufnr = 2 } })
   r1.schemas[ToolRegistry.tool_id("task")] = { marker = 1 }
   expect.equality(r2.schemas[ToolRegistry.tool_id("task")], nil)
+end
+
+-- ============================================================================
+-- Chat, Tools Refresh, Context & Callbacks (v20.6.0)
+-- ============================================================================
+
+local _cc_setup_done = false
+local function make_real_chat()
+  local cc = require("codecompanion")
+  if not _cc_setup_done then
+    cc.setup({ opts = { log_level = "ERROR" } })
+    _cc_setup_done = true
+  end
+
+  local http = require("codecompanion.adapters.http")
+  local adapter = http.extend("openai", { env = { api_key = "test" } })
+  local Chat = require("codecompanion.interactions.chat")
+  return Chat.new({
+    adapter = adapter,
+    buffer_context = { bufnr = 0 },
+    hidden = true,
+    tools = "none",
+    skills = "none",
+    mcp_servers = "none",
+  })
+end
+
+T["Chat Tools Refresh, Context & Callbacks (v20.6.0)"] = new_set()
+
+T["Chat Tools Refresh, Context & Callbacks (v20.6.0)"]["chat.tools:refresh({ adapter }) returns tools_config with groups"] = function()
+  local chat = make_real_chat()
+  local ok, err = pcall(function()
+    chat.tools.tools_config.custom_ephemeral = { marker = true }
+    local refreshed = chat.tools:refresh({ adapter = chat.adapter })
+    expect.equality(refreshed, chat.tools)
+    expect.equality(type(refreshed.tools_config), "table")
+    expect.equality(type(refreshed.tools_config.groups), "table")
+    -- v20.6.0 refresh() rebuilds tools_config from global config, dropping unpreserved overrides
+    expect.equality(refreshed.tools_config.custom_ephemeral, nil)
+  end)
+  pcall(chat.close, chat)
+  if not ok then error(err) end
+end
+
+T["Chat Tools Refresh, Context & Callbacks (v20.6.0)"]["chat.context_items supports <editor_context>skill:... deduplication"] = function()
+  local chat = make_real_chat()
+  local ok, err = pcall(function()
+    expect.equality(type(chat.context_items), "table")
+    local skill_id = "<editor_context>skill:my-skill"
+    chat.context:add({
+      id = skill_id,
+      source = "editor_context",
+      opts = { visible = false },
+    })
+    -- Adding the same id a second time must deduplicate
+    chat.context:add({
+      id = skill_id,
+      source = "editor_context",
+      opts = { visible = false },
+    })
+
+    local matches = 0
+    for _, item in ipairs(chat.context_items) do
+      if item.id == skill_id then matches = matches + 1 end
+    end
+    expect.equality(matches, 1)
+  end)
+  pcall(chat.close, chat)
+  if not ok then error(err) end
+end
+
+T["Chat Tools Refresh, Context & Callbacks (v20.6.0)"]["add_single_tool(visible=true) survives Chat:check_context() and add_group resolves group tools"] = function()
+  local config = require("codecompanion.config")
+  local chat = make_real_chat()
+
+  local tool_name = "compat_visible_tool"
+  local group_tool = "compat_group_member"
+  local group_name = "compat_test_group"
+
+  local function make_dummy_tool(name)
+    return {
+      name = name,
+      cmds = { function() end },
+      schema = {
+        type = "function",
+        ["function"] = {
+          name = name,
+          description = "Compat dummy tool",
+          parameters = { type = "object", properties = {} },
+        },
+      },
+      system_prompt = "Compat dummy tool",
+    }
+  end
+
+  config.interactions.chat.tools[tool_name] = {
+    callback = function()
+      return make_dummy_tool(tool_name)
+    end,
+    description = "Compat visible tool",
+    opts = {},
+  }
+  config.interactions.chat.tools[group_tool] = {
+    callback = function()
+      return make_dummy_tool(group_tool)
+    end,
+    description = "Compat group member tool",
+    opts = {},
+  }
+  config.interactions.chat.tools.groups[group_name] = {
+    description = "Compat test group",
+    tools = { group_tool },
+    opts = { collapse_tools = true },
+  }
+
+  local ok, err = pcall(function()
+    chat.tools:refresh({ adapter = chat.adapter })
+    chat.tool_registry:add_single_tool(tool_name, { visible = true })
+    chat:check_context()
+
+    expect.equality(chat.tool_registry.in_use[tool_name], true)
+    expect.equality(chat.tool_registry.schemas["<tool>" .. tool_name .. "</tool>"] ~= nil, true)
+
+    chat.tool_registry:add_group(group_name)
+    expect.equality(type(chat.tool_registry.groups[group_name]), "table")
+    expect.equality(vim.tbl_contains(chat.tool_registry.groups[group_name], group_tool), true)
+    expect.equality(chat.tool_registry.in_use[group_tool], true)
+    expect.equality(chat.tool_registry.schemas["<tool>" .. group_tool .. "</tool>"] ~= nil, true)
+  end)
+
+  config.interactions.chat.tools[tool_name] = nil
+  config.interactions.chat.tools[group_tool] = nil
+  config.interactions.chat.tools.groups[group_name] = nil
+  pcall(chat.close, chat)
+  if not ok then error(err) end
+end
+
+T["Chat Tools Refresh, Context & Callbacks (v20.6.0)"]["CodeCompanionChatToolAdded fires { bufnr, tool } for team and build_agent"] = function()
+  local config = require("codecompanion.config")
+  local agents = require("hive.agents")
+
+  local before = {}
+  for k, _ in pairs(config.interactions.chat.tools) do
+    before[k] = true
+  end
+
+  agents._register_tools()
+  local chat = make_real_chat()
+
+  local events = {}
+  local aug = vim.api.nvim_create_augroup("HiveCompatToolAddedTest", { clear = true })
+  vim.api.nvim_create_autocmd("User", {
+    group = aug,
+    pattern = "CodeCompanionChatToolAdded",
+    callback = function(ev)
+      if ev.data and ev.data.bufnr == chat.bufnr then
+        table.insert(events, { bufnr = ev.data.bufnr, tool = ev.data.tool })
+      end
+    end,
+  })
+
+  local ok, err = pcall(function()
+    chat.tools:refresh({ adapter = chat.adapter })
+    chat.tool_registry:add_single_tool("team", { visible = true })
+    chat.tool_registry:add_single_tool("build_agent", { visible = true })
+
+    local seen = {}
+    for _, item in ipairs(events) do
+      expect.equality(item.bufnr, chat.bufnr)
+      seen[item.tool] = true
+    end
+    expect.equality(seen["team"], true)
+    expect.equality(seen["build_agent"], true)
+  end)
+
+  pcall(vim.api.nvim_del_augroup_by_id, aug)
+  for k, _ in pairs(config.interactions.chat.tools) do
+    if not before[k] then config.interactions.chat.tools[k] = nil end
+  end
+  pcall(chat.close, chat)
+  if not ok then error(err) end
+end
+
+T["Chat Tools Refresh, Context & Callbacks (v20.6.0)"]["Chat:add_callback('on_completed') receives payload before Chat:finish() resets chat.status"] = function()
+  local chat = make_real_chat()
+  local captured = nil
+
+  local ok, err = pcall(function()
+    chat:add_callback("on_completed", function(chat_arg, payload)
+      captured = {
+        same_chat = chat_arg == chat,
+        status_on_chat_during_cb = chat_arg.status,
+        payload = payload,
+      }
+    end)
+
+    chat.status = "error"
+    chat:finish({ error = "simulated failure" })
+
+    expect.equality(type(captured), "table")
+    expect.equality(captured.same_chat, true)
+    expect.equality(captured.status_on_chat_during_cb, "")
+    expect.equality(type(captured.payload), "table")
+    expect.equality(captured.payload.status, "error")
+    expect.equality(captured.payload.error, "simulated failure")
+  end)
+
+  pcall(chat.close, chat)
+  if not ok then error(err) end
+end
+
+T["Chat Tools Refresh, Context & Callbacks (v20.6.0)"]["runner preserves non-global propose_agents across real Chat.tools:refresh() and resolves via _resolve_and_prepare_tool"] = function()
+  local config = require("codecompanion.config")
+  local cc = require("codecompanion")
+  local runner = require("hive.builder.runner")
+  local blueprints = require("hive.builder.blueprints")
+
+  -- Ensure propose_agents is NOT in global config (matching production)
+  expect.equality(config.interactions.chat.tools.propose_agents, nil)
+
+  local parent_chat = make_real_chat()
+  local child_chat = make_real_chat()
+  local orig_cc_chat = cc.chat
+  cc.chat = function()
+    return child_chat
+  end
+
+  local ok, err = pcall(function()
+    runner.clear_all()
+    blueprints.clear_all()
+
+    local job, start_err = runner.start(parent_chat, {
+      { purpose = "Build SQL migration specialist", role = "pg_dev" },
+    })
+    expect.equality(start_err, nil)
+    expect.equality(type(job), "table")
+
+    -- Real CodeCompanion Tools:refresh() rebuilds tools_config from global config
+    child_chat.tools:refresh({ adapter = child_chat.adapter })
+    expect.equality(type(child_chat.tools.tools_config.propose_agents), "table")
+    expect.equality(child_chat.tool_registry.in_use.propose_agents, true)
+    expect.equality(type(child_chat.tool_registry.schemas["<tool>propose_agents</tool>"]), "table")
+
+    local prepared, prep_err = child_chat.tools:_resolve_and_prepare_tool({
+      ["function"] = {
+        name = "propose_agents",
+        arguments = '{"agents":[]}',
+      },
+    })
+    expect.equality(prep_err, nil)
+    expect.equality(type(prepared), "table")
+    expect.equality(prepared.name, "propose_agents")
+
+    -- CodeCompanionChatModel also rebuilds tools_config in Tools.new()'s autocmd
+    vim.api.nvim_exec_autocmds("User", {
+      pattern = "CodeCompanionChatModel",
+      data = { bufnr = child_chat.bufnr, adapter = child_chat.adapter },
+    })
+    local prepared_after_model, prep_err_model = child_chat.tools:_resolve_and_prepare_tool({
+      ["function"] = {
+        name = "propose_agents",
+        arguments = '{"agents":[]}',
+      },
+    })
+    expect.equality(prep_err_model, nil)
+    expect.equality(type(prepared_after_model), "table")
+    expect.equality(prepared_after_model.name, "propose_agents")
+  end)
+
+  cc.chat = orig_cc_chat
+  runner.clear_all()
+  blueprints.clear_all()
+  pcall(child_chat.close, child_chat)
+  pcall(parent_chat.close, parent_chat)
+  if not ok then error(err) end
 end
 
 return T

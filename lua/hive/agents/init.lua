@@ -84,6 +84,7 @@ function M.setup(config)
   M._register_tools()
   M._setup_todo_keymap()
   M._setup_model_picker()
+  M._setup_builder()
   M._setup_debug_keymap()
   M._setup_agent_manager_keymap()
   M._setup_keymap_help()
@@ -188,6 +189,9 @@ function M._setup_chat_events()
         local ok_chat_cfg, chat_config = pcall(require, "hive.agents.chat_config")
         if ok_chat_cfg and chat_config then chat_config.clear(bufnr) end
 
+        local ok_builder, builder = pcall(require, "hive.builder")
+        if ok_builder and builder and type(builder.clear) == "function" then builder.clear(bufnr) end
+
         M._chat_agents[bufnr] = nil
         hierarchy.remove(bufnr)
 
@@ -225,12 +229,19 @@ function M._setup_chat_events()
     end,
   })
 
+  local syncable_tools = {
+    task = true,
+    consult = true,
+    team = true,
+    build_agent = true,
+  }
+
   vim.api.nvim_create_autocmd("User", {
     pattern = "CodeCompanionChatToolAdded",
     callback = function(event)
       local data = event.data
       if not data or not data.bufnr then return end
-      if data.tool ~= "task" and data.tool ~= "consult" then return end
+      if not syncable_tools[data.tool] then return end
 
       local ok, codecompanion = pcall(require, "codecompanion")
       if not ok then return end
@@ -349,7 +360,6 @@ function M._setup_debug_keymap()
     if not debug_instance.bufnr or not vim.api.nvim_buf_is_valid(debug_instance.bufnr) then return end
 
     local agent_name = M._chat_agents[chat.bufnr]
-    if not agent_name then return end
 
     local lines = vim.api.nvim_buf_get_lines(debug_instance.bufnr, 0, -1, false)
     local insert_idx
@@ -361,36 +371,91 @@ function M._setup_debug_keymap()
     end
 
     if insert_idx then
-      local agent_def = M._agents[agent_name]
-      local agent_line = '-- Agent: "' .. agent_name .. '"'
-      if agent_def and agent_def.description then agent_line = agent_line .. " (" .. agent_def.description .. ")" end
+      local extra_lines = {}
 
-      local extra_lines = { agent_line }
+      if agent_name then
+        local agent_def = M._agents[agent_name]
+        local agent_line = '-- Agent: "' .. agent_name .. '"'
+        if agent_def and agent_def.description then agent_line = agent_line .. " (" .. agent_def.description .. ")" end
+        table.insert(extra_lines, agent_line)
 
-      local small = vim.g.HIVE_SMALL_MODEL or (M._config and M._config.small_model)
-      local big = vim.g.HIVE_BIG_MODEL or (M._config and M._config.big_model)
-      if small then table.insert(extra_lines, '-- Small Model: "' .. small .. '"') end
-      if big then table.insert(extra_lines, '-- Big Model: "' .. big .. '"') end
+        local small = vim.g.HIVE_SMALL_MODEL or (M._config and M._config.small_model)
+        local big = vim.g.HIVE_BIG_MODEL or (M._config and M._config.big_model)
+        if small then table.insert(extra_lines, '-- Small Model: "' .. small .. '"') end
+        if big then table.insert(extra_lines, '-- Big Model: "' .. big .. '"') end
 
-      local ok_chat_cfg, chat_config = pcall(require, "hive.agents.chat_config")
-      if ok_chat_cfg and chat_config then
-        local enabled, total, is_restricted = chat_config.get_restriction_counts(chat.bufnr)
-        if is_restricted then table.insert(extra_lines, fmt("-- Agents Allowed: %d/%d", enabled, total)) end
-        local cfg = chat_config.get(chat.bufnr)
-        if cfg and cfg.model_overrides and next(cfg.model_overrides) then
-          local overrides = {}
-          for name, spec in pairs(cfg.model_overrides) do
-            local val = spec.inherit and "inherit"
-              or (spec.adapter and spec.model and (spec.adapter .. "/" .. spec.model) or spec.adapter or spec.model or "?")
-            if spec.reasoning_effort then val = val .. "[" .. spec.reasoning_effort .. "]" end
-            table.insert(overrides, fmt("%s=%s", name, val))
+        local ok_chat_cfg, chat_config = pcall(require, "hive.agents.chat_config")
+        if ok_chat_cfg and chat_config then
+          local enabled, total, is_restricted = chat_config.get_restriction_counts(chat.bufnr)
+          if is_restricted then table.insert(extra_lines, fmt("-- Agents Allowed: %d/%d", enabled, total)) end
+          local cfg = chat_config.get(chat.bufnr)
+          if cfg and cfg.model_overrides and next(cfg.model_overrides) then
+            local overrides = {}
+            for name, spec in pairs(cfg.model_overrides) do
+              local val = spec.inherit and "inherit"
+                or (spec.adapter and spec.model and (spec.adapter .. "/" .. spec.model) or spec.adapter or spec.model or "?")
+              if spec.reasoning_effort then val = val .. "[" .. spec.reasoning_effort .. "]" end
+              table.insert(overrides, fmt("%s=%s", name, val))
+            end
+            table.sort(overrides)
+            table.insert(extra_lines, "-- Agent Overrides: " .. table.concat(overrides, ", "))
           end
-          table.sort(overrides)
-          table.insert(extra_lines, "-- Agent Overrides: " .. table.concat(overrides, ", "))
         end
       end
 
-      vim.api.nvim_buf_set_lines(debug_instance.bufnr, insert_idx, insert_idx, false, extra_lines)
+      local ok_team, hive_team = pcall(require, "hive.team")
+      if ok_team and hive_team and type(hive_team.get_active) == "function" then
+        local team = hive_team.get_active(chat.bufnr)
+        if team then
+          local st = type(team.get_status) == "function" and team:get_status() or nil
+          if st then
+            local member_count = vim.tbl_count(st.members or {})
+            local tc = st.tasks or {}
+            local total_tasks = (tc.pending or 0)
+              + (tc.assigned or 0)
+              + (tc.in_progress or 0)
+              + (tc.blocked or 0)
+              + (tc.completed or 0)
+              + (tc.cancelled or 0)
+            table.insert(
+              extra_lines,
+              fmt(
+                '-- Active Team: "%s" (%s) [status=%s, members=%d, tasks=%d/%d done, blocked=%d]',
+                st.name or st.id or "?",
+                st.id or "?",
+                st.status or "active",
+                member_count,
+                tc.completed or 0,
+                total_tasks,
+                tc.blocked or 0
+              )
+            )
+          else
+            table.insert(
+              extra_lines,
+              fmt(
+                '-- Active Team: "%s" [status=%s]',
+                team.state and team.state.name or "?",
+                team.state and team.state.status or "active"
+              )
+            )
+          end
+        end
+      end
+
+      local ok_bp, blueprints = pcall(require, "hive.builder.blueprints")
+      if ok_bp and blueprints then
+        local pending_n = type(blueprints.pending_count) == "function" and blueprints.pending_count(chat.bufnr) or 0
+        local approved_list = type(blueprints.list_approved) == "function" and blueprints.list_approved(chat.bufnr) or {}
+        local approved_n = #approved_list
+        if pending_n > 0 or approved_n > 0 then
+          table.insert(extra_lines, fmt("-- Blueprints: %d pending, %d approved", pending_n, approved_n))
+        end
+      end
+
+      if #extra_lines > 0 then
+        vim.api.nvim_buf_set_lines(debug_instance.bufnr, insert_idx, insert_idx, false, extra_lines)
+      end
     end
   end
 end
@@ -432,6 +497,13 @@ end
 function M._setup_model_picker()
   local model_picker = require("hive.tools.subagent.model_picker")
   model_picker.setup()
+end
+
+---Setup Agent Builder blueprint approval keymap (`]c`)
+---@private
+function M._setup_builder()
+  local ok_builder, builder = pcall(require, "hive.builder")
+  if ok_builder and builder and type(builder.setup) == "function" then builder.setup() end
 end
 
 ---@private
@@ -518,6 +590,29 @@ function M._register_tools()
       or "Consult specialist advisors for expert guidance",
     opts = {},
   }
+
+  for _, spec in ipairs({
+    { name = "team", mod = "hive.tools.team", fallback = "Manage an event-driven team of persistent teammates" },
+    {
+      name = "build_agent",
+      mod = "hive.tools.build_agent",
+      fallback = "Delegate assembly of specialist teammate blueprints to agent_builder",
+    },
+  }) do
+    local ok_mod, tool_def = pcall(require, spec.mod)
+    if ok_mod and tool_def then
+      chat_tools[spec.name] = {
+        callback = function()
+          return tool_def
+        end,
+        description = tool_def.schema
+            and tool_def.schema["function"]
+            and tool_def.schema["function"].description
+          or spec.fallback,
+        opts = {},
+      }
+    end
+  end
 end
 
 ---Handle agent switching with toggle or select
@@ -848,8 +943,22 @@ function M._apply_agent(chat, agent, agent_name, parent_chat)
   end
 end
 
----Synchronize per-chat `task` and `consult` tool schemas with the effective
----subagent allowlists (agent.subagents intersected with per-chat restrictions).
+---@param in_use table<string, boolean>
+---@param schemas table<string, table>
+---@param tool_name string
+---@param mod_name string
+---@param build_args_fn fun(): ...
+local function sync_single_tool_schema(in_use, schemas, tool_name, mod_name, build_args_fn)
+  if not in_use[tool_name] then return end
+  local ok, tool_mod = pcall(require, mod_name)
+  if ok and type(tool_mod) == "table" and type(tool_mod.build_schema) == "function" then
+    schemas["<tool>" .. tool_name .. "</tool>"] = tool_mod.build_schema(build_args_fn())
+  end
+end
+
+---Synchronize per-chat `task`, `consult`, `team`, and `build_agent` tool schemas
+---with the effective subagent/preset allowlists (`agent.subagents` / `agent.team_presets`
+---intersected with per-chat restrictions).
 ---Always assigns fresh deep-copied schemas so global templates and other chats
 ---are never mutated.
 ---@param chat table|nil
@@ -862,21 +971,26 @@ function M.sync_tool_schemas(chat)
   local ok_cfg, chat_config = pcall(require, "hive.agents.chat_config")
   if not ok_cfg or not chat_config then return end
 
-  if in_use.task then
-    local ok_task, task_tool = pcall(require, "hive.tools.task")
-    if ok_task and type(task_tool.build_schema) == "function" then
-      local allowed_task = chat_config.get_allowed_subagents(chat.bufnr, "task")
-      schemas["<tool>task</tool>"] = task_tool.build_schema(allowed_task)
-    end
-  end
+  sync_single_tool_schema(in_use, schemas, "task", "hive.tools.task", function()
+    local allowed = chat_config.get_allowed_subagents(chat.bufnr, "task")
+    return allowed
+  end)
 
-  if in_use.consult then
-    local ok_consult, consult_tool = pcall(require, "hive.tools.consult")
-    if ok_consult and type(consult_tool.build_schema) == "function" then
-      local allowed_consult = chat_config.get_allowed_subagents(chat.bufnr, "consult")
-      schemas["<tool>consult</tool>"] = consult_tool.build_schema(allowed_consult)
-    end
-  end
+  sync_single_tool_schema(in_use, schemas, "consult", "hive.tools.consult", function()
+    local allowed = chat_config.get_allowed_subagents(chat.bufnr, "consult")
+    return allowed
+  end)
+
+  sync_single_tool_schema(in_use, schemas, "team", "hive.tools.team", function()
+    local allowed = chat_config.get_allowed_subagents(chat.bufnr, "team")
+    return allowed
+  end)
+
+  sync_single_tool_schema(in_use, schemas, "build_agent", "hive.tools.build_agent", function()
+    local allowed_builder = chat_config.get_allowed_subagents(chat.bufnr, "builder")
+    local allowed_team = chat_config.get_allowed_subagents(chat.bufnr, "team")
+    return #allowed_builder > 0, allowed_team
+  end)
 end
 
 ---Add agent's tools to the chat using the pre-registered group
@@ -1220,7 +1334,7 @@ function M.build_subagent_roster_text()
   local registry = require("hive.agents.registry")
 
   local parts = { "AVAILABLE SUBAGENTS (delegate via the task tool):" }
-  local roster = registry.subagent_roster({ advisor = false, swarm = false, team = false })
+  local roster = registry.subagent_roster({ advisor = false, swarm = false, team = false, builder = false })
   if roster ~= "" then table.insert(parts, roster) end
 
   local advisor_lines = {}

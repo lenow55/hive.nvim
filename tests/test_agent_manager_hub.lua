@@ -604,4 +604,132 @@ T["hub"]["subagent completed event re-renders the hub without a manual refresh"]
   expect.equality(true, before ~= after, "rendered hub rows must change purely from the event")
 end
 
+T["hub"]["renders selectable pending blueprint row, opens approval UI on <CR>, and safely no-ops on x"] = function()
+  local parent = mkbuf("codecompanion")
+  local res = child.lua_get(string.format(
+    [[
+    (function()
+      local parent = %d
+      local parent_closed = false
+      local parent_hidden = false
+      local parent_chat = {
+        bufnr = parent,
+        adapter = { name = "openai", schema = { model = { default = "gpt-5" } } },
+        ui = {
+          hide = function() parent_hidden = true end,
+          open = function() end,
+        },
+        close = function() parent_closed = true end,
+        tools = {
+          refresh = function(self)
+            self.tools_config = { read_file = { description = "Read file" }, groups = {} }
+            return self
+          end,
+        },
+        add_buf_message = function() end,
+        add_message = function() end,
+        submit = function() end,
+      }
+
+      package.loaded["codecompanion"] = {
+        buf_get_chat = function(b)
+          if b == parent then return parent_chat end
+        end,
+      }
+      _G.codecompanion_buffers = { parent }
+
+      local blueprints = require("hive.builder.blueprints")
+      local catalog = require("hive.builder.catalog")
+      blueprints.clear_all()
+      local snap = catalog.build_snapshot(parent_chat)
+      local batch = assert(blueprints.enqueue_batch(parent_chat, {
+        {
+          name = "bp_one",
+          role = "Role 1",
+          base_preset = "implementer",
+          tools = { "read_file" },
+          skills = {},
+          system_prompt = "Work 1",
+        },
+        {
+          name = "bp_two",
+          role = "Role 2",
+          base_preset = "tester",
+          tools = { "read_file" },
+          skills = {},
+          system_prompt = "Work 2",
+        },
+      }, snap))
+
+      local mgr = require("hive.agent_manager")
+      mgr.open()
+      local hub_bufnr
+      for _, b in ipairs(vim.api.nvim_list_bufs()) do
+        if vim.api.nvim_buf_is_valid(b) and vim.api.nvim_get_option_value("filetype", { buf = b }) == "codecompanion-chat-hub" then
+          hub_bufnr = b
+        end
+      end
+      local lines_two = hub_bufnr and vim.api.nvim_buf_get_lines(hub_bufnr, 0, -1, false) or {}
+
+      local inst = mgr._get_instance()
+      local bp_idx = nil
+      for i, e in ipairs(inst.entries or {}) do
+        if e.kind == "blueprints" and e.bufnr == parent then
+          bp_idx = i
+          break
+        end
+      end
+
+      local opened_chats = {}
+      local builder = require("hive.builder")
+      local orig_open_approval = builder.open_approval
+      builder.open_approval = function(chat)
+        table.insert(opened_chats, chat)
+      end
+
+      if bp_idx then
+        inst.cursor_idx = bp_idx
+        inst:_sync_cursor_to_entry()
+        inst:_open_selected()
+        inst:_close_selected()
+      end
+      builder.open_approval = orig_open_approval
+
+      -- Approve one blueprint so pending count drops to 1 -> singular wording
+      assert(blueprints.approve(parent, batch.pending_ids[1]))
+      mgr.refresh()
+      local lines_one = hub_bufnr and vim.api.nvim_buf_get_lines(hub_bufnr, 0, -1, false) or {}
+
+      -- Clear remaining blueprint -> pending row disappears
+      blueprints.clear(parent)
+      mgr.refresh()
+      local lines_zero = hub_bufnr and vim.api.nvim_buf_get_lines(hub_bufnr, 0, -1, false) or {}
+
+      return {
+        text_two = table.concat(lines_two, "\n"),
+        text_one = table.concat(lines_one, "\n"),
+        text_zero = table.concat(lines_zero, "\n"),
+        bp_idx = bp_idx,
+        opened_count = #opened_chats,
+        opened_bufnr = opened_chats[1] and opened_chats[1].bufnr or nil,
+        parent_hidden = parent_hidden,
+        parent_closed = parent_closed,
+        parent_valid = vim.api.nvim_buf_is_valid(parent),
+      }
+    end)()
+  ]],
+    parent
+  ))
+
+  expect.equality(res.bp_idx ~= nil, true)
+  expect.equality(res.text_two:find("⏳ 2 blueprints awaiting approval", 1, true) ~= nil, true)
+  expect.equality(res.opened_count, 1)
+  expect.equality(res.opened_bufnr, parent)
+  expect.equality(res.parent_hidden, false)
+  expect.equality(res.parent_closed, false)
+  expect.equality(res.parent_valid, true)
+  expect.equality(res.text_one:find("⏳ 1 blueprint awaiting approval", 1, true) ~= nil, true)
+  expect.equality(res.text_zero:find("awaiting approval", 1, true) == nil, true)
+end
+
 return T

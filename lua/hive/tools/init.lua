@@ -25,6 +25,12 @@ M.tools = {
   team = function()
     return (require("hive.tools.team"))
   end,
+  build_agent = function()
+    return (require("hive.tools.build_agent"))
+  end,
+  propose_agents = function()
+    return require("hive.builder.runner").get_propose_tool()
+  end,
   enter_plan_mode = function()
     local plan = require("hive.tools.plan")
     return plan.get("enter_plan_mode")
@@ -46,23 +52,23 @@ M.tools = {
     return manager.get_tool()
   end,
   claim_task = function()
-    local worker = require("hive.swarm.tools.worker")
+    local worker = require("hive.team.worker")
     return worker.get("claim_task")
   end,
   complete_task = function()
-    local worker = require("hive.swarm.tools.worker")
+    local worker = require("hive.team.worker")
     return worker.get("complete_task")
   end,
   release_task = function()
-    local worker = require("hive.swarm.tools.worker")
+    local worker = require("hive.team.worker")
     return worker.get("release_task")
   end,
   lock_file = function()
-    local worker = require("hive.swarm.tools.worker")
+    local worker = require("hive.team.worker")
     return worker.get("lock_file")
   end,
   unlock_file = function()
-    local worker = require("hive.swarm.tools.worker")
+    local worker = require("hive.team.worker")
     return worker.get("unlock_file")
   end,
   send_update = function()
@@ -96,6 +102,14 @@ M.tools = {
   get_team_status = function()
     local worker = require("hive.team.worker")
     return worker.get("get_team_status")
+  end,
+  block_task = function()
+    local worker = require("hive.team.worker")
+    return worker.get("block_task")
+  end,
+  send_message = function()
+    local worker = require("hive.team.worker")
+    return worker.get("send_message")
   end,
 }
 

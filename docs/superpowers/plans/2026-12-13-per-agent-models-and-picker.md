@@ -8,7 +8,7 @@
 
 **Tech Stack:** Lua 5.1 (Neovim >= 0.11), `codecompanion.nvim` v20.4.0 (vendored in `deps/codecompanion.nvim`), optional `snacks.nvim` picker (`vim.ui.select` fallback), `mini.test` (`make test`, `make testFile FILE=...`).
 
-**Spec:** [docs/superpowers/specs/2026-12-13-per-agent-models-and-picker-design.md](../../specs/2026-12-13-per-agent-models-and-picker-design.md)
+**Spec:** [docs/superpowers/specs/2026-12-13-per-agent-models-and-picker-design.md](../specs/2026-12-13-per-agent-models-and-picker-design.md)
 
 ## Global Constraints
 

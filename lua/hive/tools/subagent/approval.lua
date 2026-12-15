@@ -12,16 +12,15 @@ Author: bassamsdata | github.com/bassamsdata/hive.nvim
 --   * Default OFF per chat (configurable via tools.approval_inherit as the
 --     default initial state for new non-child chats).
 --   * While ON:
---     - Turning ON immediately syncs existing task/consult descendants to the
+--     - Turning ON immediately syncs existing child descendants to the
 --       parent's current effective mode.
---     - Newly spawned task/consult subagents inherit the parent's effective mode
---       (including nested descendants via lineage lookup).
+--     - Newly spawned subagents (task, consult, team, swarm, builder) inherit
+--       the parent's effective mode (including nested descendants via lineage lookup).
 --     - Changing approval mode in the parent (gty, gtx, toggle_yolo_mode, API)
---       live-syncs all task/consult descendants via a hook on CC's approvals
---       module (last-write-wins over manual child overrides).
+--       live-syncs all descendants via a hook on CC's approvals module
+--       (last-write-wins over manual child overrides).
 --   * Turning OFF leaves existing children's modes untouched and stops further
 --     spawn inheritance and live-sync.
---   * Swarm and team workers are explicitly excluded.
 local M = {}
 
 local fmt = string.format
@@ -48,26 +47,7 @@ local function _approvals()
   return approvals
 end
 
----Return true when a hierarchy session belongs to swarm or team workers,
----which are excluded from approval inheritance (scoped to task & consult).
----@param session Hive.Session|nil
----@return boolean
-local function _is_excluded_child(session)
-  if not session then return false end
-  local name = session.agent_name
-  if not name then return false end
-  if name == "swarm_worker" or name == "team_worker" then return true end
-  if vim.startswith(name, "swarm:") or vim.startswith(name, "team:") then return true end
-  local ok, registry = pcall(require, "hive.agents.registry")
-  if ok and registry.get then
-    local def = registry.get(name)
-    if def and (def.is_swarm or def.is_team) then return true end
-  end
-  return false
-end
-
----Collect all valid non-excluded (task/consult) descendant buffers of parent_bufnr
----via BFS over hierarchy.get_children. Excluded subtrees (swarm/team) are skipped.
+---Collect all valid descendant buffers of parent_bufnr via BFS over hierarchy.get_children.
 ---@param parent_bufnr number
 ---@return number[]
 local function _collect_descendants(parent_bufnr)
@@ -84,11 +64,8 @@ local function _collect_descendants(parent_bufnr)
     for _, child_bufnr in ipairs(hierarchy.get_children(current)) do
       if not visited[child_bufnr] then
         visited[child_bufnr] = true
-        local session = hierarchy.get_session(child_bufnr)
-        if not _is_excluded_child(session) then
-          if vim.api.nvim_buf_is_valid(child_bufnr) then table.insert(result, child_bufnr) end
-          table.insert(queue, child_bufnr)
-        end
+        if vim.api.nvim_buf_is_valid(child_bufnr) then table.insert(result, child_bufnr) end
+        table.insert(queue, child_bufnr)
       end
     end
   end
@@ -303,7 +280,7 @@ function M.clear(bufnr)
   end
 end
 
----Spawn-time inheritance hook for task/consult subagents.
+---Spawn-time inheritance hook for child subagents.
 ---Copies the effective mode of the nearest ancestor with inheritance enabled
 ---onto the freshly spawned child.
 ---@param parent_chat table CC chat of the parent (has .bufnr)
@@ -312,9 +289,6 @@ function M.on_child_spawned(parent_chat, child_bufnr)
   local approvals = _approvals()
   if not approvals then return end
   if not parent_chat or not parent_chat.bufnr then return end
-
-  local hierarchy = require("hive.agents.hierarchy")
-  if _is_excluded_child(hierarchy.get_session(child_bufnr)) then return end
 
   local source_bufnr = _find_inheritance_source(parent_chat.bufnr)
   if not source_bufnr then return end

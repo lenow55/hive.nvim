@@ -21,8 +21,9 @@ local function _default_keymaps(p)
     todo_viewer      = { modes = { n = p .. "T" }, desc               = "View task list" },
     todo_split       = { modes = { n = p .. "t" }, desc               = "Toggle split task list" },
     subagent_model   = { modes = { n = { "gm",     p .. "m" } }, desc = "Configure subagents & models" },
-    inherit_approval = { modes = { n = { "gts" } }, desc             = "Toggle approval mode inheritance for subagents" },
-    hive_keymap_help = { modes = { n = p .. "?" }, desc               = "Hive keymap reference" },
+    inherit_approval   = { modes = { n = { "gts" } }, desc             = "Toggle approval mode inheritance for subagents" },
+    approve_blueprints = { modes = { n = p .. "c" },  desc             = "Review pending agent blueprints" },
+    hive_keymap_help   = { modes = { n = p .. "?" },  desc             = "Hive keymap reference" },
     -- stylua: ignore end
   }
 end
@@ -30,7 +31,7 @@ end
 ---@class Hive.Config
 ---@field modules table<string, { enabled: boolean }>
 ---@field spinner table Spinner configuration
----@field tools table<string, { enabled: boolean, opts?: table } | boolean | number> Tool configurations. Besides per-tool entries, supports tool-level options: `async_delivery` (boolean), `interrupt_grace_ms` (number), `grace_rearm_debounce_ms` (number), `child_max_duration_ms` (number), `approval_inherit` (boolean).
+---@field tools table<string, { enabled: boolean, opts?: table } | boolean | number> Tool configurations. Besides per-tool entries, supports tool-level options: `async_delivery` (boolean), `interrupt_grace_ms` (number), `grace_rearm_debounce_ms` (number), `child_max_duration_ms` (number), `approval_inherit` (boolean), `team_coalesce_ms` (number).
 ---@field agents Hive.AgentsConfig Agent system configuration
 ---@field sys_notify Hive.SysNotifyConfig System notification configuration
 ---@field debug? Hive.DebugConfig Debug logging configuration
@@ -138,6 +139,10 @@ M.defaults = {
     approval_inherit = false,
     consult = { enabled = true },
     team = { enabled = true },
+    build_agent = { enabled = true },
+    propose_agents = { enabled = true },
+    -- Coalesce window (ms) for batching non-urgent `<team_events>` deliveries to the leader chat.
+    team_coalesce_ms = 250,
     enter_plan_mode = { enabled = true },
     write_plan_file = { enabled = true },
     read_plan_file = { enabled = true },
@@ -157,6 +162,8 @@ M.defaults = {
     read_messages = { enabled = true },
     get_swarm_status = { enabled = true },
     -- [[ Team Tools ]]
+    block_task = { enabled = true },
+    send_message = { enabled = true },
     complete_team_task = { enabled = true },
     block_team_task = { enabled = true },
     send_team_update = { enabled = true },

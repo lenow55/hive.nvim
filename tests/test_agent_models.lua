@@ -474,4 +474,90 @@ T["models"]["apply_reasoning_effort syncs rendered show_settings YAML frontmatte
   expect.equality(facts.yaml_line, "reasoning.effort: low")
 end
 
+T["models"]["lifecycle.create_child_chat model_spec_override beats gm override and applies reasoning_effort"] = function()
+  local facts = child.lua([[
+    local lifecycle = require("hive.tools.subagent.lifecycle")
+    local chat_config = require("hive.agents.chat_config")
+
+    local captured = {}
+    local children = {}
+    package.loaded["codecompanion"] = {
+      chat = function(opts)
+        table.insert(captured, vim.deepcopy(opts))
+        local schema = { model = { default = opts.params.model } }
+        if opts.params.adapter == "gemini" then
+          schema.thinking_level = {
+            default = "low",
+            enabled = function() return true end,
+            choices = { "high", "medium", "low", "none" },
+          }
+        else
+          schema["reasoning.effort"] = {
+            default = "low",
+            enabled = function() return true end,
+            choices = { "high", "medium", "low" },
+          }
+        end
+        local c = {
+          bufnr = 100 + #captured,
+          adapter = { name = opts.params.adapter, type = "http", schema = schema },
+          applied_settings = nil,
+        }
+        function c:apply_settings(s)
+          self.applied_settings = s
+          self.settings = s
+        end
+        table.insert(children, c)
+        return c
+      end,
+    }
+
+    local parent = _G.make_parent(41, "copilot", "claude-sonnet-4")
+    chat_config.set_agent_model(41, "implementer", {
+      adapter = "openai",
+      model = "gpt-5",
+      reasoning_effort = "low",
+    })
+
+    -- 1. Full override beats per-chat gm override
+    lifecycle.create_child_chat({
+      parent_chat = parent,
+      agent_name = "implementer",
+      model_spec_override = {
+        adapter = "gemini",
+        model = "gemini-2.5-pro",
+        reasoning_effort = "high",
+      },
+    })
+
+    -- 2. { inherit = true } override beats gm override and uses parent
+    lifecycle.create_child_chat({
+      parent_chat = parent,
+      agent_name = "implementer",
+      model_spec_override = { inherit = true },
+    })
+
+    -- 3. Partial model-only override uses parent adapter
+    lifecycle.create_child_chat({
+      parent_chat = parent,
+      agent_name = "implementer",
+      model_spec_override = { model = "claude-haiku-4", reasoning_effort = "medium" },
+    })
+
+    return {
+      params_1 = captured[1] and captured[1].params,
+      effort_1 = children[1] and children[1].applied_settings and children[1].applied_settings.thinking_level,
+      params_2 = captured[2] and captured[2].params,
+      params_3 = captured[3] and captured[3].params,
+      effort_3 = children[3] and children[3].applied_settings and children[3].applied_settings["reasoning.effort"],
+    }
+  ]])
+
+  expect.equality(facts.params_1, { adapter = "gemini", model = "gemini-2.5-pro" })
+  expect.equality(facts.effort_1, "high")
+  expect.equality(facts.params_2, { adapter = "copilot", model = "claude-sonnet-4" })
+  expect.equality(facts.params_3, { adapter = "copilot", model = "claude-haiku-4" })
+  expect.equality(facts.effort_3, "medium")
+end
+
 return T

@@ -20,30 +20,109 @@ local M = {}
 -- Adapter Configuration
 -- ============================================================================
 
+---Extract parent chat adapter name and model ID without failing on minimal chat mocks.
+---@param parent_chat table|nil
+---@param models table
+---@return string|nil adapter_name
+---@return string|nil model_name
+local function extract_parent_adapter_model(parent_chat, models)
+  if type(models.get_chat_model_spec) == "function" then
+    local spec = models.get_chat_model_spec(parent_chat)
+    if spec and spec.adapter then return spec.adapter, spec.model end
+  end
+  if parent_chat and parent_chat.adapter and parent_chat.adapter.name then
+    local pa = parent_chat.adapter
+    local pm = parent_chat.settings and parent_chat.settings.model
+    if not pm and pa.schema and pa.schema.model then
+      pm = pa.schema.model.default
+      if type(pm) == "function" then
+        local ok, val = pcall(pm, pa)
+        pm = ok and val or nil
+      end
+    end
+    return pa.name, pm
+  end
+  return nil, nil
+end
+
+---Resolve an explicit Hive.ModelSpec override (e.g. from approved blueprint).
+---@param spec Hive.ModelSpec|nil
+---@param parent_chat table|nil
+---@param models table
+---@param resolve_base_fn fun(): table|nil
+---@return table|nil
+local function resolve_model_spec_override(spec, parent_chat, models, resolve_base_fn)
+  if type(spec) ~= "table" then return nil end
+
+  if spec.inherit == true then
+    local parent_adapter, parent_model = extract_parent_adapter_model(parent_chat, models)
+    if not parent_adapter then return nil end
+    return {
+      adapter = parent_adapter,
+      model = parent_model,
+      reasoning_effort = spec.reasoning_effort,
+      source = "override",
+    }
+  end
+
+  if spec.adapter then
+    return {
+      adapter = spec.adapter,
+      model = spec.model,
+      reasoning_effort = spec.reasoning_effort,
+      source = "override",
+    }
+  end
+
+  if spec.model then
+    local parent_adapter = extract_parent_adapter_model(parent_chat, models)
+    if not parent_adapter then return nil end
+    return {
+      adapter = parent_adapter,
+      model = spec.model,
+      reasoning_effort = spec.reasoning_effort,
+      source = "override",
+    }
+  end
+
+  if spec.reasoning_effort then
+    local base = resolve_base_fn()
+    if base and base.adapter then
+      return {
+        adapter = base.adapter,
+        model = base.model,
+        reasoning_effort = spec.reasoning_effort,
+        source = "override",
+      }
+    end
+  end
+
+  return nil
+end
+
 ---Get adapter params for a spawned subagent.
----Resolution order: per-chat override -> agent definition/.md -> legacy small/big -> parent chat.
----@param args { parent_chat: table, model_type?: "small"|"big", agent_name?: string }
+---Resolution order: explicit model_spec_override -> per-chat override -> agent definition/.md -> legacy small/big -> parent chat.
+---@param args { parent_chat: table, model_type?: "small"|"big", agent_name?: string, model_spec_override?: Hive.ModelSpec }
 ---@return table|nil params { adapter: string, model?: string, reasoning_effort?: string }
 function M.get_adapter_params(args)
   local parent_chat = args.parent_chat
   local model_type = args.model_type or "small"
   local models = require("hive.tools.subagent.models")
 
-  local resolved
-  if type(models.resolve_agent_model) == "function" then
-    resolved = models.resolve_agent_model(args.agent_name, parent_chat, model_type)
-  else
+  local function resolve_base()
+    if type(models.resolve_agent_model) == "function" then
+      return models.resolve_agent_model(args.agent_name, parent_chat, model_type)
+    end
     -- Compatibility fallback when a caller/test mocks hive.tools.subagent.models minimally
     local legacy = type(models.get_model) == "function" and models.get_model(model_type) or nil
-    if legacy then
-      resolved = { adapter = legacy.adapter, model = legacy.model, source = "legacy" }
-    elseif parent_chat and parent_chat.adapter and parent_chat.adapter.name then
-      local pa = parent_chat.adapter
-      local pm = pa.schema and pa.schema.model and pa.schema.model.default
-      if type(pm) == "function" then pm = pm(pa) end
-      resolved = { adapter = pa.name, model = pm, source = "parent" }
-    end
+    if legacy then return { adapter = legacy.adapter, model = legacy.model, source = "legacy" } end
+    local pa, pm = extract_parent_adapter_model(parent_chat, models)
+    if pa then return { adapter = pa, model = pm, source = "parent" } end
+    return nil
   end
+
+  local resolved = resolve_model_spec_override(args.model_spec_override, parent_chat, models, resolve_base)
+    or resolve_base()
   if not resolved or not resolved.adapter then return nil end
 
   log:debug(
@@ -54,7 +133,7 @@ function M.get_adapter_params(args)
     resolved.reasoning_effort or "default"
   )
 
-  if models.is_expensive_model(resolved.adapter, resolved.model) then
+  if type(models.is_expensive_model) == "function" and models.is_expensive_model(resolved.adapter, resolved.model) then
     local verb = resolved.source == "parent" and "inheriting" or "using"
     log:warn(
       "[Lifecycle] Expensive model (%s) for %s: %s/%s.",
@@ -90,7 +169,7 @@ end
 -- ============================================================================
 
 ---Create a child chat with proper configuration
----@param args { parent_chat: table, auto_submit?: boolean, model_type?: "small"|"big", agent_name?: string }
+---@param args { parent_chat: table, auto_submit?: boolean, model_type?: "small"|"big", agent_name?: string, model_spec_override?: Hive.ModelSpec }
 ---@return table|nil child_chat
 function M.create_child_chat(args)
   local codecompanion = require("codecompanion")
@@ -106,6 +185,7 @@ function M.create_child_chat(args)
     parent_chat = parent,
     model_type = args.model_type,
     agent_name = args.agent_name,
+    model_spec_override = args.model_spec_override,
   })
   local reasoning_effort = params and params.reasoning_effort or nil
   if params then
@@ -299,13 +379,14 @@ end
 -- ============================================================================
 
 ---Full child chat setup: create, hide, hierarchy, activate, submit
----@param args { parent_chat: table, agent_name: string, prompt: string, description?: string, hidden?: boolean, silent?: boolean, model_type?: "small"|"big" }
+---@param args { parent_chat: table, agent_name: string, prompt: string, description?: string, hidden?: boolean, silent?: boolean, model_type?: "small"|"big", model_spec_override?: Hive.ModelSpec }
 ---@return table|nil child_chat, number|nil child_bufnr
 function M.spawn_child(args)
   local child_chat = M.create_child_chat({
     parent_chat = args.parent_chat,
     model_type = args.model_type,
     agent_name = args.agent_name,
+    model_spec_override = args.model_spec_override,
   })
   if not child_chat then
     log:error("[Lifecycle] Failed to create child chat")
