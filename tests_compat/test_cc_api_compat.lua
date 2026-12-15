@@ -986,7 +986,7 @@ T["Approvals API"]["keymaps.yolo_mode and keymaps.clear_approvals dispatch throu
 end
 
 -- ============================================================================
--- Adapters UI, Schema, Settings & Per-Chat ToolRegistry Schemas (v20.4.0)
+-- Adapters UI, Schema, Settings & Per-Chat ToolRegistry Schemas (v20.6.0)
 -- ============================================================================
 
 T["Adapters UI and Schema"] = new_set()
@@ -1040,7 +1040,7 @@ T["Adapters UI and Schema"]["Chat exposes apply_settings and ToolRegistry uses <
 end
 
 -- ============================================================================
--- Chat, Tools Refresh, Context & Callbacks (v20.4.0)
+-- Chat, Tools Refresh, Context & Callbacks (v20.6.0)
 -- ============================================================================
 
 local _cc_setup_done = false
@@ -1064,9 +1064,9 @@ local function make_real_chat()
   })
 end
 
-T["Chat Tools Refresh, Context & Callbacks (v20.4.0)"] = new_set()
+T["Chat Tools Refresh, Context & Callbacks (v20.6.0)"] = new_set()
 
-T["Chat Tools Refresh, Context & Callbacks (v20.4.0)"]["chat.tools:refresh({ adapter }) returns tools_config with groups"] = function()
+T["Chat Tools Refresh, Context & Callbacks (v20.6.0)"]["chat.tools:refresh({ adapter }) returns tools_config with groups"] = function()
   local chat = make_real_chat()
   local ok, err = pcall(function()
     chat.tools.tools_config.custom_ephemeral = { marker = true }
@@ -1074,14 +1074,14 @@ T["Chat Tools Refresh, Context & Callbacks (v20.4.0)"]["chat.tools:refresh({ ada
     expect.equality(refreshed, chat.tools)
     expect.equality(type(refreshed.tools_config), "table")
     expect.equality(type(refreshed.tools_config.groups), "table")
-    -- v20.4.0 refresh() rebuilds tools_config from global config, dropping unpreserved overrides
+    -- v20.6.0 refresh() rebuilds tools_config from global config, dropping unpreserved overrides
     expect.equality(refreshed.tools_config.custom_ephemeral, nil)
   end)
   pcall(chat.close, chat)
   if not ok then error(err) end
 end
 
-T["Chat Tools Refresh, Context & Callbacks (v20.4.0)"]["chat.context_items supports <editor_context>skill:... deduplication"] = function()
+T["Chat Tools Refresh, Context & Callbacks (v20.6.0)"]["chat.context_items supports <editor_context>skill:... deduplication"] = function()
   local chat = make_real_chat()
   local ok, err = pcall(function()
     expect.equality(type(chat.context_items), "table")
@@ -1108,7 +1108,7 @@ T["Chat Tools Refresh, Context & Callbacks (v20.4.0)"]["chat.context_items suppo
   if not ok then error(err) end
 end
 
-T["Chat Tools Refresh, Context & Callbacks (v20.4.0)"]["add_single_tool(visible=true) survives Chat:check_context() and add_group resolves group tools"] = function()
+T["Chat Tools Refresh, Context & Callbacks (v20.6.0)"]["add_single_tool(visible=true) survives Chat:check_context() and add_group resolves group tools"] = function()
   local config = require("codecompanion.config")
   local chat = make_real_chat()
 
@@ -1174,7 +1174,7 @@ T["Chat Tools Refresh, Context & Callbacks (v20.4.0)"]["add_single_tool(visible=
   if not ok then error(err) end
 end
 
-T["Chat Tools Refresh, Context & Callbacks (v20.4.0)"]["CodeCompanionChatToolAdded fires { bufnr, tool } for team and build_agent"] = function()
+T["Chat Tools Refresh, Context & Callbacks (v20.6.0)"]["CodeCompanionChatToolAdded fires { bufnr, tool } for team and build_agent"] = function()
   local config = require("codecompanion.config")
   local agents = require("hive.agents")
 
@@ -1220,7 +1220,7 @@ T["Chat Tools Refresh, Context & Callbacks (v20.4.0)"]["CodeCompanionChatToolAdd
   if not ok then error(err) end
 end
 
-T["Chat Tools Refresh, Context & Callbacks (v20.4.0)"]["Chat:add_callback('on_completed') receives payload before Chat:finish() resets chat.status"] = function()
+T["Chat Tools Refresh, Context & Callbacks (v20.6.0)"]["Chat:add_callback('on_completed') receives payload before Chat:finish() resets chat.status"] = function()
   local chat = make_real_chat()
   local captured = nil
 
@@ -1248,7 +1248,7 @@ T["Chat Tools Refresh, Context & Callbacks (v20.4.0)"]["Chat:add_callback('on_co
   if not ok then error(err) end
 end
 
-T["Chat Tools Refresh, Context & Callbacks (v20.4.0)"]["runner preserves non-global propose_agents across real Chat.tools:refresh() and resolves via _resolve_and_prepare_tool"] = function()
+T["Chat Tools Refresh, Context & Callbacks (v20.6.0)"]["runner preserves non-global propose_agents across real Chat.tools:refresh() and resolves via _resolve_and_prepare_tool"] = function()
   local config = require("codecompanion.config")
   local cc = require("codecompanion")
   local runner = require("hive.builder.runner")

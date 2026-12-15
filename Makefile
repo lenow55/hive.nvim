@@ -3,7 +3,7 @@ all: test
 # The test suite is pinned to the CodeCompanion release it was developed and
 # reviewed against. Override per run: make test CC_BRANCH=main. The scheduled
 # compat-check workflow covers CC main/develop drift separately.
-CC_BRANCH ?= v20.4.0
+CC_BRANCH ?= v20.6.0
 
 test: deps/mini.test deps/plenary.nvim deps/codecompanion.nvim
 	@echo "Running tests..."
