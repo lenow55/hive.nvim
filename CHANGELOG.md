@@ -1,5 +1,50 @@
 # Changelog
 
+## [4.0.0](https://github.com/lenow55/hive.nvim/compare/v3.1.1...v4.0.0) (2026-12-15)
+
+
+### ⚠ BREAKING CHANGES
+
+* **tools:** remove tools duplicated by codecompanion.nvim builtins
+
+### Features
+
+* **agents:** add per-chat agent config store with hierarchy inheritance ([6c850da](https://github.com/lenow55/hive.nvim/commit/6c850da1497582c1f1c54be79d9ea1d7b6c4a7cd))
+* **agents:** add team presets, agent_builder, markdown skills/team_presets, and 4-kind gm picker ([3b0d6e1](https://github.com/lenow55/hive.nvim/commit/3b0d6e12151fe9c02e8eb08e67e46a64d0a3641a))
+* **agents:** parse adapter, model, reasoning_effort, and subagents fields ([0cbfc8a](https://github.com/lenow55/hive.nvim/commit/0cbfc8a8445a5cabfcdf6996a1c0bf887af1e527))
+* **agents:** wire gts as approval inheritance toggle with close cleanup ([adb498c](https://github.com/lenow55/hive.nvim/commit/adb498c15208bd1c5d270fcc1256a692a857718a))
+* **approval:** per-chat toggle and live-sync hook for task/consult subagents ([671265e](https://github.com/lenow55/hive.nvim/commit/671265e6ffb3a4038a4a120304f6f4f1ec63c371))
+* **builder:** add agentskills adapter, live catalog validator, and immutable blueprint store ([775c920](https://github.com/lenow55/hive.nvim/commit/775c9201a401cdaca742a2d713f6c48f41016b8c))
+* **builder:** add async agent_builder runner, propose_agents, and ]c approval queue UI ([fce1e6f](https://github.com/lenow55/hive.nvim/commit/fce1e6feeff334c9ff24de1bcd77d23f86febc1b))
+* **hive:** wire team + build_agent into build agent, ]c keymap, winbar, Chat Hub, and :Hive approve ([0923a7b](https://github.com/lenow55/hive.nvim/commit/0923a7b366d52f358b18bd7b6dcb87b3f37fb167))
+* **models:** add per-agent model resolution and cross-adapter reasoning_effort ([2c53c34](https://github.com/lenow55/hive.nvim/commit/2c53c34c69e2dff2c36401d9b19bb8b2ca2750e0))
+* **picker:** add interactive per-chat snacks agent & model picker ([36380af](https://github.com/lenow55/hive.nvim/commit/36380af567bd0b1fe4cb8e62c2bae6b2ead2ba07))
+* **subagent:** defer delivery in Insert mode and inherit approvals for team/builder ([dbc9ec0](https://github.com/lenow55/hive.nvim/commit/dbc9ec00fb635b00b3e52db8ac97bbf1a30ef455))
+* **subagents:** enforce per-agent allowlists and per-chat tool schemas ([5054a9f](https://github.com/lenow55/hive.nvim/commit/5054a9f5e0cd60d5285c84d54bea9e0b447ef757))
+* **team:** add DAG dependencies, advisory locks, peer mailbox, and gated auto_validation ([3f79cee](https://github.com/lenow55/hive.nvim/commit/3f79ceec0abf5bfacbe2fc7c0078cd263861612b))
+* **team:** add synchronous event bus and coalesced LeaderNotifier ([838ab1b](https://github.com/lenow55/hive.nvim/commit/838ab1b35814f0964070c4e639b7ccbb7461658f))
+* **team:** unify event-driven runtime, DAG wakeups, paused steering, and immutable blueprints ([f675982](https://github.com/lenow55/hive.nvim/commit/f67598206ab75869be35224905fe0702b94bb7cb))
+* **ui:** show approval inheritance badge in winbar and update docs ([fe7ca0d](https://github.com/lenow55/hive.nvim/commit/fe7ca0d3cceb5675231e10a9f8e9de672ca9b3c4))
+
+
+### Bug Fixes
+
+* **approval:** guard closing chats on reset and protect _syncing inside pcall ([47709c3](https://github.com/lenow55/hive.nvim/commit/47709c3580b15324af70e4609e82f96aa14dc419))
+* **builder,team:** preserve runner tools_config, capture on_completed errors, honor CC tool predicates, resolve custom builders, guard update_task locks and team create ([43a1853](https://github.com/lenow55/hive.nvim/commit/43a1853a161e71a2250f98b9d774c12bb9ed2405))
+* **docs:** exclude superpowers plans/specs from VitePress and fix relative spec link ([ba94617](https://github.com/lenow55/hive.nvim/commit/ba94617ca7c5c10c182bfc99cc55385f5465e621))
+* **hub:** align active-children count and close the panel test gaps ([94b3ba9](https://github.com/lenow55/hive.nvim/commit/94b3ba91465abb2e41c909ed58f62fdc0d1b22ae))
+* **hub:** keep subagent rows durable, live and unit-correct ([95da5f9](https://github.com/lenow55/hive.nvim/commit/95da5f98bcbb922cc309ff66f490164e1e58f092))
+* **markdown:** treat bare subagents key as nil and update README and config docs ([dc3f9b9](https://github.com/lenow55/hive.nvim/commit/dc3f9b96ebcc51751ee4cc28489eb5dd639b1212))
+* **review:** guard ACP picker crash, sync show_settings YAML, and support mixed-case agent names ([08550ec](https://github.com/lenow55/hive.nvim/commit/08550ecf5d99c5f7fa0a635e526c2b2c6b27ee79))
+* **subagent:** flush Select-mode delivery via ModeChanged and match Ctrl-S ([947f6c4](https://github.com/lenow55/hive.nvim/commit/947f6c495dd8710857953c863e320b41dd2baa97))
+* **subagents:** guard minimal test mocks for models and hierarchy ([63e4f89](https://github.com/lenow55/hive.nvim/commit/63e4f890e8b9e9691d8da9d16d753befc4a9bdd5))
+* **team:** preserve per-chat tools_config on refresh, capture on_completed errors, and sanitize inherit/excluded presets ([07bf709](https://github.com/lenow55/hive.nvim/commit/07bf70973348abce80c73e581419e16a7836d514))
+
+
+### Code Refactoring
+
+* **tools:** remove tools duplicated by codecompanion.nvim builtins ([eebd8c0](https://github.com/lenow55/hive.nvim/commit/eebd8c08354699111ec083d0491c66ba7e51981f))
+
 ## [3.1.1](https://github.com/lenow55/hive.nvim/compare/v3.1.0...v3.1.1) (2026-12-07)
 
 
