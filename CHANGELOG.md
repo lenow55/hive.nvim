@@ -1,5 +1,19 @@
 # Changelog
 
+## [4.1.0](https://github.com/lenow55/hive.nvim/compare/v4.0.0...v4.1.0) (2026-12-16)
+
+
+### Features
+
+* **team:** validate source_task_id DAG (existence + cycle detection) ([8515996](https://github.com/lenow55/hive.nvim/commit/851599605e3a724d0f9eeb82dfbf04434126aa0f))
+
+
+### Bug Fixes
+
+* **team:** add idempotent teardown protocol for participants ([12a172e](https://github.com/lenow55/hive.nvim/commit/12a172ee7a865bfd64d23cb712dad459592f9084))
+* **team:** generation gating for timer/idle races, atomic mailbox read, monotonic team id ([111a5eb](https://github.com/lenow55/hive.nvim/commit/111a5ebe1adb65d720d9cf8adc67bee6d93c4950))
+* **team:** status whitelist and reopen invariants in TeamTaskStore ([5d3c59f](https://github.com/lenow55/hive.nvim/commit/5d3c59f0e3e0225c6c0c4bf16b8b06da42c1983d))
+
 ## [4.0.0](https://github.com/lenow55/hive.nvim/compare/v3.1.1...v4.0.0) (2026-12-15)
 
 
