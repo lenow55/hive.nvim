@@ -65,6 +65,36 @@ end
 local TeamTaskStore = {}
 TeamTaskStore.__index = TeamTaskStore
 
+---Whitelist of legal task statuses.
+TeamTaskStore._VALID_STATUSES = {
+  pending = true,
+  assigned = true,
+  in_progress = true,
+  blocked = true,
+  completed = true,
+  cancelled = true,
+}
+
+---Single mutation point for status. Clears reopen-stale fields.
+---@param task Hive.TeamTask
+---@param new_status string
+---@return boolean
+---@return string|nil
+function TeamTaskStore:_set_status(task, new_status)
+  if not self._VALID_STATUSES[new_status] then return false, fmt("Invalid status: %s", tostring(new_status)) end
+  if new_status == "in_progress" and task.status == "completed" then
+    task.completed_at = nil -- reopen
+  end
+  if new_status == "assigned" and task.status ~= "assigned" then
+    task.completed_at = nil -- reopen from a terminal state
+  end
+  task.status = new_status
+  task.updated_at = os.time()
+  if new_status == "completed" then task.completed_at = os.time() end
+  if new_status ~= "blocked" and new_status ~= "completed" then task.reason = nil end
+  return true
+end
+
 ---@return Hive.TeamTaskStore
 function TeamTaskStore.new()
   local self = setmetatable({}, TeamTaskStore)
@@ -299,8 +329,8 @@ function TeamTaskStore:assign(task_id, owner)
   if not task then return false, "Task not found" end
 
   task.owner = owner
-  task.status = "assigned"
-  task.updated_at = os.time()
+  local ok, err = self:_set_status(task, "assigned")
+  if not ok then return false, err end
 
   return true, nil
 end
@@ -312,6 +342,11 @@ end
 function TeamTaskStore:update(task_id, updates)
   local task = self.tasks[task_id]
   if not task then return nil, "Task not found" end
+
+  -- Pre-validate status before any field writes so an invalid status is atomic.
+  if updates.status ~= nil and not self._VALID_STATUSES[updates.status] then
+    return nil, fmt("Invalid status: %s", tostring(updates.status))
+  end
 
   if updates.title ~= nil then task.title = updates.title end
   if updates.content ~= nil then task.content = updates.content end
@@ -325,14 +360,16 @@ function TeamTaskStore:update(task_id, updates)
     task.source_task_id = updates.source_task_id ~= "" and updates.source_task_id or nil
   end
   if updates.result ~= nil then task.result = updates.result end
+  -- Unconditional so reason-only updates keep pre-Task-3 behavior; when a
+  -- status change is present, _set_status clears reason for non-blocked/
+  -- completed statuses, so re-apply an explicit reason after it.
   if updates.reason ~= nil then task.reason = updates.reason end
   if updates.status ~= nil then
-    task.status = updates.status
-    if updates.status == "completed" then
-      task.completed_at = os.time()
-    elseif updates.status ~= "blocked" then
-      task.reason = nil
-    end
+    local ok, err = self:_set_status(task, updates.status)
+    if not ok then return nil, err end
+    -- _set_status clears reason when leaving blocked/completed; re-apply an
+    -- explicit reason supplied in the same update.
+    if updates.reason ~= nil then task.reason = updates.reason end
   end
 
   task.updated_at = os.time()
@@ -347,8 +384,8 @@ function TeamTaskStore:start(task_id)
   local task = self.tasks[task_id]
   if not task then return false, "Task not found" end
 
-  task.status = "in_progress"
-  task.updated_at = os.time()
+  local ok, err = self:_set_status(task, "in_progress")
+  if not ok then return false, err end
 
   return true, nil
 end
@@ -361,10 +398,9 @@ function TeamTaskStore:complete(task_id, result)
   local task = self.tasks[task_id]
   if not task then return false, "Task not found" end
 
-  task.status = "completed"
+  local ok, err = self:_set_status(task, "completed")
+  if not ok then return false, err end
   task.result = result
-  task.updated_at = os.time()
-  task.completed_at = os.time()
 
   return true, nil
 end
@@ -377,9 +413,9 @@ function TeamTaskStore:block(task_id, reason)
   local task = self.tasks[task_id]
   if not task then return false, "Task not found" end
 
-  task.status = "blocked"
+  local ok, err = self:_set_status(task, "blocked")
+  if not ok then return false, err end
   task.reason = reason
-  task.updated_at = os.time()
 
   return true, nil
 end
