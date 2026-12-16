@@ -104,6 +104,30 @@ function TeamTaskStore.new()
   return self
 end
 
+---Validate a source_task_id link: upstream chain must exist and must not
+---lead back to task_id (cycle). Does not mutate the store.
+---@param task_id string id of the task that would carry the source link
+---@param source_task_id string proposed upstream task id
+---@return boolean
+---@return string|nil
+function TeamTaskStore:_validate_dag(task_id, source_task_id)
+  local visited = {}
+  local current = source_task_id
+
+  while current do
+    if current == task_id then return false, "DAG cycle detected" end
+    if visited[current] then return false, "DAG cycle detected" end
+
+    local node = self.tasks[current]
+    if not node then return false, fmt("Unknown source task: %s", current) end
+
+    visited[current] = true
+    current = node.source_task_id
+  end
+
+  return true, nil
+end
+
 ---@param explicit_id? string
 ---@return string
 function TeamTaskStore:_next_task_id(explicit_id)
@@ -131,6 +155,16 @@ function TeamTaskStore:add(args)
   local task_id = self:_next_task_id(args.id)
   if self.tasks[task_id] then return nil, fmt("Duplicate task id: '%s'", task_id) end
 
+  -- Normalize "" to nil so an empty source link is treated as absent,
+  -- matching the update() normalization semantics.
+  local source_task_id = args.source_task_id ~= "" and args.source_task_id or nil
+
+  -- Validate the source link before any mutation so a rejected add is atomic.
+  if source_task_id ~= nil then
+    local ok, err = self:_validate_dag(task_id, source_task_id)
+    if not ok then return nil, err end
+  end
+
   local now = os.time()
   local task = {
     id = task_id,
@@ -142,7 +176,7 @@ function TeamTaskStore:add(args)
     kind = args.kind or "implementation",
     category = args.category,
     target_role = args.target_role,
-    source_task_id = args.source_task_id,
+    source_task_id = source_task_id,
     dependencies = vim.deepcopy(args.dependencies or {}),
     created_at = now,
     updated_at = now,
@@ -348,6 +382,14 @@ function TeamTaskStore:update(task_id, updates)
     return nil, fmt("Invalid status: %s", tostring(updates.status))
   end
 
+  -- Pre-validate a *changed* source link before any field writes (atomic).
+  -- "" normalizes to nil below; treat it as the nil value for comparison.
+  local requested_source = updates.source_task_id ~= "" and updates.source_task_id or nil
+  if requested_source ~= task.source_task_id then
+    local ok, err = self:_validate_dag(task_id, requested_source)
+    if not ok then return nil, err end
+  end
+
   if updates.title ~= nil then task.title = updates.title end
   if updates.content ~= nil then task.content = updates.content end
   if updates.owner ~= nil then task.owner = updates.owner ~= "" and updates.owner or nil end
@@ -356,9 +398,7 @@ function TeamTaskStore:update(task_id, updates)
   if updates.category ~= nil then task.category = updates.category ~= "" and updates.category or nil end
   if updates.dependencies ~= nil then task.dependencies = vim.deepcopy(updates.dependencies) end
   if updates.target_role ~= nil then task.target_role = updates.target_role ~= "" and updates.target_role or nil end
-  if updates.source_task_id ~= nil then
-    task.source_task_id = updates.source_task_id ~= "" and updates.source_task_id or nil
-  end
+  if updates.source_task_id ~= nil then task.source_task_id = requested_source end
   if updates.result ~= nil then task.result = updates.result end
   -- Unconditional so reason-only updates keep pre-Task-3 behavior; when a
   -- status change is present, _set_status clears reason for non-blocked/
