@@ -328,7 +328,9 @@ function TeamState.clear_all()
   _teams_by_id = {}
   _active_by_bufnr = {}
   _member_context = {}
-  _next_team_id = 1
+  -- NOTE: _next_team_id is intentionally NOT reset: resetting it would let a
+  -- new TeamState reuse an id (e.g. team_1) that still lives on in persisted
+  -- references, colliding with the old team (finding P4).
 end
 
 return {

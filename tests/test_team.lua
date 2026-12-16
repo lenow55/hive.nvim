@@ -490,6 +490,10 @@ T["team"]["repeated ChatDone must not run the idle path more than once"] = funct
       return real_on_idle(self, name)
     end
 
+    -- A real turn ends with at least one tool call (T-12 tool_started):
+    -- the stale-ChatDone gate ignores a ChatDone with no tool since wake.
+    teammate.saw_tool_since_wake = true
+
     teammate:on_chat_done()
     teammate:on_chat_done()
     teammate:on_chat_done()

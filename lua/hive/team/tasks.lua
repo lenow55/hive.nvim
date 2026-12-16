@@ -65,6 +65,36 @@ end
 local TeamTaskStore = {}
 TeamTaskStore.__index = TeamTaskStore
 
+---Whitelist of legal task statuses.
+TeamTaskStore._VALID_STATUSES = {
+  pending = true,
+  assigned = true,
+  in_progress = true,
+  blocked = true,
+  completed = true,
+  cancelled = true,
+}
+
+---Single mutation point for status. Clears reopen-stale fields.
+---@param task Hive.TeamTask
+---@param new_status string
+---@return boolean
+---@return string|nil
+function TeamTaskStore:_set_status(task, new_status)
+  if not self._VALID_STATUSES[new_status] then return false, fmt("Invalid status: %s", tostring(new_status)) end
+  if new_status == "in_progress" and task.status == "completed" then
+    task.completed_at = nil -- reopen
+  end
+  if new_status == "assigned" and task.status ~= "assigned" then
+    task.completed_at = nil -- reopen from a terminal state
+  end
+  task.status = new_status
+  task.updated_at = os.time()
+  if new_status == "completed" then task.completed_at = os.time() end
+  if new_status ~= "blocked" and new_status ~= "completed" then task.reason = nil end
+  return true
+end
+
 ---@return Hive.TeamTaskStore
 function TeamTaskStore.new()
   local self = setmetatable({}, TeamTaskStore)
@@ -72,6 +102,30 @@ function TeamTaskStore.new()
   self.order = {}
   self._next_id = 1
   return self
+end
+
+---Validate a source_task_id link: upstream chain must exist and must not
+---lead back to task_id (cycle). Does not mutate the store.
+---@param task_id string id of the task that would carry the source link
+---@param source_task_id string proposed upstream task id
+---@return boolean
+---@return string|nil
+function TeamTaskStore:_validate_dag(task_id, source_task_id)
+  local visited = {}
+  local current = source_task_id
+
+  while current do
+    if current == task_id then return false, "DAG cycle detected" end
+    if visited[current] then return false, "DAG cycle detected" end
+
+    local node = self.tasks[current]
+    if not node then return false, fmt("Unknown source task: %s", current) end
+
+    visited[current] = true
+    current = node.source_task_id
+  end
+
+  return true, nil
 end
 
 ---@param explicit_id? string
@@ -101,6 +155,16 @@ function TeamTaskStore:add(args)
   local task_id = self:_next_task_id(args.id)
   if self.tasks[task_id] then return nil, fmt("Duplicate task id: '%s'", task_id) end
 
+  -- Normalize "" to nil so an empty source link is treated as absent,
+  -- matching the update() normalization semantics.
+  local source_task_id = args.source_task_id ~= "" and args.source_task_id or nil
+
+  -- Validate the source link before any mutation so a rejected add is atomic.
+  if source_task_id ~= nil then
+    local ok, err = self:_validate_dag(task_id, source_task_id)
+    if not ok then return nil, err end
+  end
+
   local now = os.time()
   local task = {
     id = task_id,
@@ -112,7 +176,7 @@ function TeamTaskStore:add(args)
     kind = args.kind or "implementation",
     category = args.category,
     target_role = args.target_role,
-    source_task_id = args.source_task_id,
+    source_task_id = source_task_id,
     dependencies = vim.deepcopy(args.dependencies or {}),
     created_at = now,
     updated_at = now,
@@ -299,8 +363,8 @@ function TeamTaskStore:assign(task_id, owner)
   if not task then return false, "Task not found" end
 
   task.owner = owner
-  task.status = "assigned"
-  task.updated_at = os.time()
+  local ok, err = self:_set_status(task, "assigned")
+  if not ok then return false, err end
 
   return true, nil
 end
@@ -313,6 +377,19 @@ function TeamTaskStore:update(task_id, updates)
   local task = self.tasks[task_id]
   if not task then return nil, "Task not found" end
 
+  -- Pre-validate status before any field writes so an invalid status is atomic.
+  if updates.status ~= nil and not self._VALID_STATUSES[updates.status] then
+    return nil, fmt("Invalid status: %s", tostring(updates.status))
+  end
+
+  -- Pre-validate a *changed* source link before any field writes (atomic).
+  -- "" normalizes to nil below; treat it as the nil value for comparison.
+  local requested_source = updates.source_task_id ~= "" and updates.source_task_id or nil
+  if requested_source ~= task.source_task_id then
+    local ok, err = self:_validate_dag(task_id, requested_source)
+    if not ok then return nil, err end
+  end
+
   if updates.title ~= nil then task.title = updates.title end
   if updates.content ~= nil then task.content = updates.content end
   if updates.owner ~= nil then task.owner = updates.owner ~= "" and updates.owner or nil end
@@ -321,18 +398,18 @@ function TeamTaskStore:update(task_id, updates)
   if updates.category ~= nil then task.category = updates.category ~= "" and updates.category or nil end
   if updates.dependencies ~= nil then task.dependencies = vim.deepcopy(updates.dependencies) end
   if updates.target_role ~= nil then task.target_role = updates.target_role ~= "" and updates.target_role or nil end
-  if updates.source_task_id ~= nil then
-    task.source_task_id = updates.source_task_id ~= "" and updates.source_task_id or nil
-  end
+  if updates.source_task_id ~= nil then task.source_task_id = requested_source end
   if updates.result ~= nil then task.result = updates.result end
+  -- Unconditional so reason-only updates keep pre-Task-3 behavior; when a
+  -- status change is present, _set_status clears reason for non-blocked/
+  -- completed statuses, so re-apply an explicit reason after it.
   if updates.reason ~= nil then task.reason = updates.reason end
   if updates.status ~= nil then
-    task.status = updates.status
-    if updates.status == "completed" then
-      task.completed_at = os.time()
-    elseif updates.status ~= "blocked" then
-      task.reason = nil
-    end
+    local ok, err = self:_set_status(task, updates.status)
+    if not ok then return nil, err end
+    -- _set_status clears reason when leaving blocked/completed; re-apply an
+    -- explicit reason supplied in the same update.
+    if updates.reason ~= nil then task.reason = updates.reason end
   end
 
   task.updated_at = os.time()
@@ -347,8 +424,8 @@ function TeamTaskStore:start(task_id)
   local task = self.tasks[task_id]
   if not task then return false, "Task not found" end
 
-  task.status = "in_progress"
-  task.updated_at = os.time()
+  local ok, err = self:_set_status(task, "in_progress")
+  if not ok then return false, err end
 
   return true, nil
 end
@@ -361,10 +438,9 @@ function TeamTaskStore:complete(task_id, result)
   local task = self.tasks[task_id]
   if not task then return false, "Task not found" end
 
-  task.status = "completed"
+  local ok, err = self:_set_status(task, "completed")
+  if not ok then return false, err end
   task.result = result
-  task.updated_at = os.time()
-  task.completed_at = os.time()
 
   return true, nil
 end
@@ -377,9 +453,9 @@ function TeamTaskStore:block(task_id, reason)
   local task = self.tasks[task_id]
   if not task then return false, "Task not found" end
 
-  task.status = "blocked"
+  local ok, err = self:_set_status(task, "blocked")
+  if not ok then return false, err end
   task.reason = reason
-  task.updated_at = os.time()
 
   return true, nil
 end

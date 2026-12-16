@@ -488,6 +488,9 @@ end
 ---@field aug number|nil
 ---@field timeout_timer uv.uv_timer_t|nil
 ---@field stop_requested boolean
+---@field generation number
+---@field saw_tool_since_wake boolean
+---@field teardown_done boolean
 ---@field wake_count number
 ---@field stall_resubmit_count number
 ---@field _last_done_at number
@@ -549,6 +552,9 @@ function TeammateRuntime.new(args)
   self.aug = nil
   self.timeout_timer = nil
   self.stop_requested = false
+  self.generation = 0
+  self.saw_tool_since_wake = false
+  self.teardown_done = false
   self.wake_count = 0
   self.stall_resubmit_count = 0
   self._last_done_at = 0
@@ -828,6 +834,7 @@ function TeammateRuntime:setup_events()
         tool_call_counter = tool_call_counter + 1
         self.tools_used = tool_call_counter
         self.current_tool = tool_name
+        self.saw_tool_since_wake = true
         self.stall_resubmit_count = 0
         hierarchy.tool_started(self.bufnr, fmt("tool_%d", tool_call_counter), tool_name)
         self.team.state:increment_member_tools(self.name)
@@ -878,13 +885,31 @@ end
 
 function TeammateRuntime:_reset_timeout_timer()
   self:_stop_timeout_timer()
-  self.timeout_timer = subagent.utils.create_timeout_timer({
-    delay_ms = TEAM_IDLE_TIMEOUT_MS,
-    on_timeout = function()
-      if self.status ~= MEMBER_STATUS.RUNNING then return end
-      self:fail("Timed out after prolonged inactivity while running")
-    end,
-  })
+  -- Bump the lifecycle generation BEFORE arming the timer: any on_timeout
+  -- callback already queued from a previous generation bails on the
+  -- generation check and can no longer stop THIS timer (M1 carry-forward).
+  self.generation = (self.generation or 0) + 1
+  local gen = self.generation
+  -- create_timeout_timer raises error() on delay_ms <= 0: swallow it so a
+  -- misconfigured delay does not lose the idle timeout silently (finding
+  -- P4); log a warning instead.
+  local ok = pcall(function()
+    self.timeout_timer = subagent.utils.create_timeout_timer({
+      delay_ms = TEAM_IDLE_TIMEOUT_MS,
+      on_timeout = function()
+        -- Generation gate: a stale queued callback from a previous timer
+        -- generation must not act on (or stop) the CURRENT timer.
+        if self.generation ~= gen then return end
+        if self.teardown_done then return end
+        -- create_timeout_timer never closes the handle on fire: stop it here so
+        -- a fired idle timer does not leak a live uv handle (finding HIGH #1).
+        self:_stop_timeout_timer()
+        if self.status ~= MEMBER_STATUS.RUNNING then return end
+        self:fail("Timed out after prolonged inactivity while running")
+      end,
+    })
+  end)
+  if not ok then log:warn("[Team] %s: failed to create idle timer", self.name) end
 end
 
 function TeammateRuntime:_stop_grace_timer()
@@ -1121,6 +1146,12 @@ function TeammateRuntime:wake(args)
 
   self.wake_count = self.wake_count + 1
   self.stall_resubmit_count = 0
+  -- New lifecycle generation: timer callbacks captured under the previous
+  -- generation bail out (M1 carry-forward).
+  self.generation = (self.generation or 0) + 1
+  -- Tool-activity flag for the stale-ChatDone gate: no tool call since the
+  -- last wake means a ChatDone cannot belong to the new turn.
+  self.saw_tool_since_wake = false
   if not self._in_on_chat_done then self._last_done_at = 0 end
   self._last_completed = nil
 
@@ -1176,7 +1207,23 @@ function TeammateRuntime:start()
   self.team:_sync_status_board()
 end
 
+---@return boolean
+function TeammateRuntime:_has_error_completion()
+  local completed = self._last_completed
+  return (completed and (completed.status == "error" or (completed.error ~= nil and completed.error ~= "")))
+    or (self.chat and self.chat.status == "error")
+    or false
+end
+
 function TeammateRuntime:on_chat_done()
+  -- Stale-ChatDone gate: a ChatDone with no tool call since the last wake()
+  -- belongs to the PRE-wake turn and must not drop the fresh RUNNING into
+  -- IDLE (HIGH #2, enter_idle race). Error completions are exempt: a failed
+  -- turn must never be swallowed as stale.
+  if not self.saw_tool_since_wake and self.status == MEMBER_STATUS.RUNNING and not self:_has_error_completion() then
+    return
+  end
+
   local now = vim.uv.hrtime()
   if (now - (self._last_done_at or 0)) / 1e6 < CHATDONE_DEDUP_MS then
     log:debug("[Team] Teammate '%s': duplicate ChatDone ignored", self.name)
@@ -1200,6 +1247,8 @@ function TeammateRuntime:on_chat_done()
     return
   end
 
+  -- Completion payload comes from the captured _last_completed (set via the
+  -- on_completed callback; the on_done lifecycle event carries no payload).
   local completed = self._last_completed
   self._last_completed = nil
   self._last_done_at = now
@@ -1269,7 +1318,21 @@ function TeammateRuntime:on_chat_done()
   end
 end
 
+---Idempotent resource release: timer, listeners, autogroup, buffer.
+---Safe to call any number of times; late scheduled callbacks check
+---self.teardown_done and bail out after teardown (findings HIGH #1/#3, MED-HIGH #4).
+function TeammateRuntime:teardown()
+  if self.teardown_done then return end
+  self.teardown_done = true
+  self:_stop_timeout_timer()
+  pcall(subagent.lifecycle.cleanup_listeners, self.aug)
+  self.aug = nil
+  self:_stop_grace_timer()
+  if self.bufnr and api.nvim_buf_is_valid(self.bufnr) then pcall(api.nvim_buf_delete, self.bufnr, { force = true }) end
+end
+
 function TeammateRuntime:on_stopped()
+  if self.teardown_done then return end
   if self.stop_requested or self.team.state.status == TEAM_STATUS.SHUTTING_DOWN then
     self:_stop_timeout_timer()
     self:_stop_grace_timer()
@@ -1286,6 +1349,7 @@ function TeammateRuntime:on_stopped()
 end
 
 function TeammateRuntime:on_closed()
+  if self.teardown_done then return end
   if self.stop_requested or self.team.state.status == TEAM_STATUS.SHUTTING_DOWN then
     self:_stop_timeout_timer()
     self:_stop_grace_timer()
@@ -1317,11 +1381,21 @@ function TeammateRuntime:stop(reason)
 
   self.status = MEMBER_STATUS.STOPPED
   self.team.state:set_member_status(self.name, MEMBER_STATUS.STOPPED)
+  self:teardown()
 end
 
 ---@param reason string
 function TeammateRuntime:fail(reason)
-  self.team:fail_member(self.name, reason)
+  if self.teardown_done then return end
+  -- Defer the team-level failure one loop: fail_member can trigger callbacks
+  -- (blocked tasks, deadlock checks, notifications) that would otherwise run
+  -- inside the autocmd/uv-timer callback chain (finding #12). The deferred
+  -- call must run BEFORE teardown() releases the resources fail_member still
+  -- touches (bus, notifier, status board, locks).
+  vim.schedule(function()
+    self.team:fail_member(self.name, reason)
+  end)
+  self:teardown()
 end
 
 ---@param args { manager_chat: table, name?: string, id?: string, hooks?: table, coalesce_ms?: number }
@@ -1831,10 +1905,10 @@ function TeamRuntime:reconcile_member(member_name)
     and (current_task.status == "assigned" or current_task.status == "pending" or claimed_new_task ~= nil)
     and self.tasks:are_dependencies_met(current_task)
 
-  local unread_count = self.mailbox:count_unread(member_name)
-  if not has_ready_assigned_task and unread_count == 0 then return false end
+  local messages = self.mailbox:read(member_name, { mark_read = true })
+  local has_messages = #messages > 0
+  if not has_ready_assigned_task and not has_messages then return false end
 
-  local messages = unread_count > 0 and self.mailbox:read(member_name, { mark_read = true }) or {}
   local prompt = self:_build_prompt(member_name, messages)
   local ok = teammate:wake({
     prompt = prompt,
@@ -2484,7 +2558,11 @@ function TeamRuntime:fail_member(member_name, reason)
   self._last_deadlock_key = nil
 
   local hierarchy = require("hive.agents.hierarchy")
-  if teammate.bufnr then hierarchy.set_status(teammate.bufnr, "failed", reason) end
+  -- teardown() may already have deleted the chat buffer (fail() tears down
+  -- immediately): never touch a dead buffer here.
+  if teammate.bufnr and api.nvim_buf_is_valid(teammate.bufnr) then
+    hierarchy.set_status(teammate.bufnr, "failed", reason)
+  end
 
   local summary = fmt("Teammate '%s' failed: %s", member_name, reason)
   log:error("[Team] %s %s", self.state.id, summary)
