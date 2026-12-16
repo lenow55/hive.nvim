@@ -488,6 +488,8 @@ end
 ---@field aug number|nil
 ---@field timeout_timer uv.uv_timer_t|nil
 ---@field stop_requested boolean
+---@field generation number
+---@field teardown_done boolean
 ---@field wake_count number
 ---@field stall_resubmit_count number
 ---@field _last_done_at number
@@ -549,6 +551,8 @@ function TeammateRuntime.new(args)
   self.aug = nil
   self.timeout_timer = nil
   self.stop_requested = false
+  self.generation = 0
+  self.teardown_done = false
   self.wake_count = 0
   self.stall_resubmit_count = 0
   self._last_done_at = 0
@@ -881,6 +885,10 @@ function TeammateRuntime:_reset_timeout_timer()
   self.timeout_timer = subagent.utils.create_timeout_timer({
     delay_ms = TEAM_IDLE_TIMEOUT_MS,
     on_timeout = function()
+      -- create_timeout_timer never closes the handle on fire: stop it here so
+      -- a fired idle timer does not leak a live uv handle (finding HIGH #1).
+      self:_stop_timeout_timer()
+      if self.teardown_done then return end
       if self.status ~= MEMBER_STATUS.RUNNING then return end
       self:fail("Timed out after prolonged inactivity while running")
     end,
@@ -1269,7 +1277,21 @@ function TeammateRuntime:on_chat_done()
   end
 end
 
+---Idempotent resource release: timer, listeners, autogroup, buffer.
+---Safe to call any number of times; late scheduled callbacks check
+---self.teardown_done and bail out after teardown (findings HIGH #1/#3, MED-HIGH #4).
+function TeammateRuntime:teardown()
+  if self.teardown_done then return end
+  self.teardown_done = true
+  self:_stop_timeout_timer()
+  pcall(subagent.lifecycle.cleanup_listeners, self.aug)
+  self.aug = nil
+  self:_stop_grace_timer()
+  if self.bufnr and api.nvim_buf_is_valid(self.bufnr) then pcall(api.nvim_buf_delete, self.bufnr, { force = true }) end
+end
+
 function TeammateRuntime:on_stopped()
+  if self.teardown_done then return end
   if self.stop_requested or self.team.state.status == TEAM_STATUS.SHUTTING_DOWN then
     self:_stop_timeout_timer()
     self:_stop_grace_timer()
@@ -1286,6 +1308,7 @@ function TeammateRuntime:on_stopped()
 end
 
 function TeammateRuntime:on_closed()
+  if self.teardown_done then return end
   if self.stop_requested or self.team.state.status == TEAM_STATUS.SHUTTING_DOWN then
     self:_stop_timeout_timer()
     self:_stop_grace_timer()
@@ -1317,11 +1340,21 @@ function TeammateRuntime:stop(reason)
 
   self.status = MEMBER_STATUS.STOPPED
   self.team.state:set_member_status(self.name, MEMBER_STATUS.STOPPED)
+  self:teardown()
 end
 
 ---@param reason string
 function TeammateRuntime:fail(reason)
-  self.team:fail_member(self.name, reason)
+  if self.teardown_done then return end
+  -- Defer the team-level failure one loop: fail_member can trigger callbacks
+  -- (blocked tasks, deadlock checks, notifications) that would otherwise run
+  -- inside the autocmd/uv-timer callback chain (finding #12). The deferred
+  -- call must run BEFORE teardown() releases the resources fail_member still
+  -- touches (bus, notifier, status board, locks).
+  vim.schedule(function()
+    self.team:fail_member(self.name, reason)
+  end)
+  self:teardown()
 end
 
 ---@param args { manager_chat: table, name?: string, id?: string, hooks?: table, coalesce_ms?: number }
@@ -2484,7 +2517,11 @@ function TeamRuntime:fail_member(member_name, reason)
   self._last_deadlock_key = nil
 
   local hierarchy = require("hive.agents.hierarchy")
-  if teammate.bufnr then hierarchy.set_status(teammate.bufnr, "failed", reason) end
+  -- teardown() may already have deleted the chat buffer (fail() tears down
+  -- immediately): never touch a dead buffer here.
+  if teammate.bufnr and api.nvim_buf_is_valid(teammate.bufnr) then
+    hierarchy.set_status(teammate.bufnr, "failed", reason)
+  end
 
   local summary = fmt("Teammate '%s' failed: %s", member_name, reason)
   log:error("[Team] %s %s", self.state.id, summary)

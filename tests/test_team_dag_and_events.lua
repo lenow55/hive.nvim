@@ -1324,7 +1324,9 @@ T["dag_and_events"]["on_completed callback captures API errors before CodeCompan
     -- Simulate real Chat:finish(): chat.status is already "" when ChatDone fires, only on_completed saw status="error"
     dev.chat:finish_v20("error", "429 Rate Limit")
 
-    vim.wait(100, function() return #_G.deliveries >= 1 end)
+    -- fail() now defers fail_member one loop (teardown protocol): wait for the
+    -- delivery AND the member status to settle before asserting.
+    vim.wait(2000, function() return #_G.deliveries >= 1 and dev.status == "failed" end)
     vim.wait(30)
 
     -- Also verify qa Turn 1 success then Turn 2 error resets capture per turn and detects Turn 2 error
@@ -1334,6 +1336,8 @@ T["dag_and_events"]["on_completed callback captures API errors before CodeCompan
 
     assert(team:add_tasks({ { id = "task_3", owner = "qa", content = "Second wave" } }))
     qa.chat:finish_v20("error", "502 Bad Gateway")
+    -- Same deferred-fail_member protocol as above.
+    vim.wait(2000, function() return qa.status == "failed" end)
 
     local out = {
       dev_status = dev.status,
