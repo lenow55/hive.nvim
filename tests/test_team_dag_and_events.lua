@@ -716,6 +716,12 @@ T["dag_and_events"]["peer send_message wakes idle peer immediately; wake_count d
         assert(complete_tool.cmds[1]({ chat = qa.chat }, { result = "ok " .. i }, {}).status == "success")
       end
       assert(qa.status == "running")
+      -- A real turn ends with at least one tool call (T-12 tool_started);
+      -- the stale-ChatDone gate (no tool since wake => ignore) needs it.
+      vim.api.nvim_exec_autocmds("User", {
+        pattern = "CodeCompanionToolStarted",
+        data = { bufnr = qa.bufnr, tool = "send_message" },
+      })
       vim.api.nvim_exec_autocmds("User", {
         pattern = "CodeCompanionChatDone",
         data = { bufnr = qa.bufnr },
@@ -729,6 +735,11 @@ T["dag_and_events"]["peer send_message wakes idle peer immediately; wake_count d
     local qa_status = qa.status
 
     -- Duplicate CodeCompanionChatDone within CHATDONE_DEDUP_MS on stalled dev is ignored
+    -- A real turn ends with at least one tool call (stale-ChatDone gate).
+    vim.api.nvim_exec_autocmds("User", {
+      pattern = "CodeCompanionToolStarted",
+      data = { bufnr = dev.bufnr, tool = "claim_task" },
+    })
     local submits_before_dup = dev.chat.submits
     vim.api.nvim_exec_autocmds("User", {
       pattern = "CodeCompanionChatDone",
@@ -1331,6 +1342,11 @@ T["dag_and_events"]["on_completed callback captures API errors before CodeCompan
 
     -- Also verify qa Turn 1 success then Turn 2 error resets capture per turn and detects Turn 2 error
     assert(worker.get("complete_task").cmds[1]({ chat = qa.chat }, { result = "Turn 1 done" }, {}).status == "success")
+    -- A real turn ends with at least one tool call (stale-ChatDone gate).
+    vim.api.nvim_exec_autocmds("User", {
+      pattern = "CodeCompanionToolStarted",
+      data = { bufnr = qa.bufnr, tool = "complete_task" },
+    })
     qa.chat:finish_v20("success", nil)
     local qa_after_turn1 = qa.status
 
@@ -1557,6 +1573,11 @@ T["dag_and_events"]["TeamRuntime:update_task rejects unknown/busy owner and rele
 
     -- 3. Complete qa's task_2 so qa is idle and free
     assert(worker.get("complete_task").cmds[1]({ chat = qa.chat }, { result = "Harness ready" }, {}).status == "success")
+    -- A real turn ends with at least one tool call (stale-ChatDone gate).
+    vim.api.nvim_exec_autocmds("User", {
+      pattern = "CodeCompanionToolStarted",
+      data = { bufnr = qa.bufnr, tool = "complete_task" },
+    })
     vim.api.nvim_exec_autocmds("User", {
       pattern = "CodeCompanionChatDone",
       data = { bufnr = qa.bufnr },
