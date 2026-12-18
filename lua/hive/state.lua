@@ -432,7 +432,8 @@ function StateManager:on_tool_approval_requested(bufnr, tool_name)
 
   if pbuf then
     local ok_h, hierarchy = pcall(require, "hive.agents.hierarchy")
-    local session = ok_h and hierarchy and hierarchy.get_session(bufnr) or nil
+    local session = ok_h and hierarchy and type(hierarchy.get_session) == "function" and hierarchy.get_session(bufnr)
+      or nil
     local tool = resolved_name or (session and session.current_tool) or nil
     local approval = { tool = tool, since = vim.uv.now() }
     parent = parent or self:get_parent(pbuf, true)

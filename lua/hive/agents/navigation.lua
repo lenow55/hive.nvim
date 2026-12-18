@@ -57,8 +57,8 @@ local function build_winbar(bufnr)
     or 0
 
   local ok_state, state_mod = pcall(require, "hive.state")
-  local state_mgr = ok_state and state_mod and state_mod.instance and state_mod.instance() or nil
-  local state_parent = state_mgr and state_mgr:get_parent(bufnr) or nil
+  local state_mgr = ok_state and state_mod and type(state_mod.instance) == "function" and state_mod.instance() or nil
+  local state_parent = state_mgr and type(state_mgr.get_parent) == "function" and state_mgr:get_parent(bufnr) or nil
   local self_approval = (session and session.awaiting_approval)
     or (state_parent and state_parent.awaiting_approval)
     or nil

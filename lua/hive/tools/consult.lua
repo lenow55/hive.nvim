@@ -178,7 +178,12 @@ local function build_body_lines(state, spinner_char)
   if state.status == "running" then
     local tool_info = state.tool_count > 0 and fmt(" | ToolCalls: %d", state.tool_count) or ""
     local ok_h, hierarchy = pcall(require, "hive.agents.hierarchy")
-    local session = ok_h and hierarchy and state.child_bufnr and hierarchy.get_session(state.child_bufnr) or nil
+    local session = ok_h
+        and hierarchy
+        and type(hierarchy.get_session) == "function"
+        and state.child_bufnr
+        and hierarchy.get_session(state.child_bufnr)
+      or nil
     if session and session.awaiting_approval then
       local tool = session.awaiting_approval.tool
       local icon = utils.STATUS_ICONS.approval or "⚠"

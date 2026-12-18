@@ -1473,7 +1473,12 @@ function TeamRuntime:_build_board_lines(spinner_char)
     local member = self.state.members[name]
     local status_str
     local ok_h, hierarchy = pcall(require, "hive.agents.hierarchy")
-    local session = ok_h and hierarchy and teammate.bufnr and hierarchy.get_session(teammate.bufnr) or nil
+    local session = ok_h
+        and hierarchy
+        and type(hierarchy.get_session) == "function"
+        and teammate.bufnr
+        and hierarchy.get_session(teammate.bufnr)
+      or nil
     if teammate.status == MEMBER_STATUS.RUNNING and session and session.awaiting_approval then
       local tool = session.awaiting_approval.tool
       if type(tool) == "string" and tool ~= "" then
