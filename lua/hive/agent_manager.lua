@@ -73,6 +73,7 @@ local HL = {
   MODEL = "SpinnerInfo",
   ADAPTER = "SpinnerDim",
   STATUS_ACTIVE = "SpinnerActive",
+  STATUS_APPROVAL = "DiagnosticWarn",
   STATUS_SUCCESS = "SpinnerSuccess",
   STATUS_ERROR = "SpinnerError",
   STATUS_DIM = "SpinnerDim",
@@ -488,6 +489,7 @@ function ChatHub:_discover_chats()
           -- (hidden) reflects the live hierarchy visibility, for both sources.
           hidden = hierarchy_ok and hierarchy.is_hidden(child_bufnr) or false,
           current_tool = session and session.current_tool or nil,
+          awaiting_approval = (session and session.awaiting_approval) or (info and info.awaiting_approval) or nil,
           is_focused = focused_bufnr == child_bufnr,
         }
         table.insert(children, entry)
@@ -495,6 +497,10 @@ function ChatHub:_discover_chats()
     end
 
     table.sort(children, function(a, b)
+      local a_wait = a.awaiting_approval ~= nil
+      local b_wait = b.awaiting_approval ~= nil
+      if a_wait and not b_wait then return true end
+      if not a_wait and b_wait then return false end
       if ANIMATING_STATUSES[a.status] and not ANIMATING_STATUSES[b.status] then return true end
       if not ANIMATING_STATUSES[a.status] and ANIMATING_STATUSES[b.status] then return false end
       return a.bufnr < b.bufnr
@@ -517,6 +523,11 @@ function ChatHub:_discover_chats()
       pending_blueprints = builder.pending_count(bufnr) or 0
     end
 
+    local parent_session = hierarchy_ok and hierarchy.get_session(bufnr) or nil
+    local parent_approval = (state_parent and state_parent.awaiting_approval)
+      or (parent_session and parent_session.awaiting_approval)
+      or nil
+
     table.insert(parents, {
       bufnr = bufnr,
       label = label,
@@ -529,6 +540,7 @@ function ChatHub:_discover_chats()
       duration_ms = state_parent and state_parent.duration_ms,
       completed_at = state_parent and state_parent.completed_at,
       current_tool = state_parent and state_parent.current_tool,
+      awaiting_approval = parent_approval,
       pending_blueprints = pending_blueprints,
       children = children,
     })
@@ -687,19 +699,31 @@ function ChatHub:_build_model_line(parent)
   return segments
 end
 
+---Format an awaiting_approval record into display text
+---@param approval { tool?: string }
+---@return string
+local function format_approval_text(approval)
+  if approval and type(approval.tool) == "string" and approval.tool ~= "" then
+    return "⚠ Approval: " .. approval.tool
+  end
+  return "⚠ Approval required"
+end
+
 ---Build the status line for a parent chat (skip idle — no status line needed)
 ---@param parent table
 ---@return Hive.HubSegment[]|nil
 function ChatHub:_build_status_line(parent)
   local status = parent.status or "idle"
-  if status == "idle" then return nil end
+  if status == "idle" and not parent.awaiting_approval then return nil end
 
   local segments = {}
   table.insert(segments, { text = "  ", hl = HL.EMPTY })
 
   local status_label = STATUS_LABELS[status] or status
 
-  if ANIMATING_STATUSES[status] then
+  if parent.awaiting_approval then
+    table.insert(segments, { text = format_approval_text(parent.awaiting_approval), hl = HL.STATUS_APPROVAL })
+  elseif ANIMATING_STATUSES[status] then
     table.insert(segments, { text = status_label .. " ", hl = HL.STATUS_ACTIVE })
     table.insert(segments, { text = self:_spinner_char(), hl = HL.STATUS_ACTIVE })
 
@@ -755,7 +779,9 @@ function ChatHub:_build_child_lines(child, is_last)
 
   local status_label = STATUS_LABELS[status] or status
 
-  if ANIMATING_STATUSES[status] then
+  if child.awaiting_approval then
+    table.insert(status_segs, { text = format_approval_text(child.awaiting_approval), hl = HL.STATUS_APPROVAL })
+  elseif ANIMATING_STATUSES[status] then
     table.insert(status_segs, { text = self:_spinner_char() .. " ", hl = HL.STATUS_ACTIVE })
     table.insert(status_segs, { text = status_label, hl = HL.STATUS_ACTIVE })
   elseif status == "completed" then
@@ -930,9 +956,19 @@ function ChatHub:_render()
         table.insert(all_lines, { text = nil, segments = child_status })
       end
     elseif #parent.children > 0 then
+      local awaiting_count = 0
+      for _, child in ipairs(parent.children) do
+        if child.awaiting_approval then awaiting_count = awaiting_count + 1 end
+      end
+      local folded_segs = {
+        { text = fmt("  ▸ %d subagent(s) folded", #parent.children), hl = HL.STATUS_DIM },
+      }
+      if awaiting_count > 0 then
+        table.insert(folded_segs, { text = fmt(" · ⚠ %d approval", awaiting_count), hl = HL.STATUS_APPROVAL })
+      end
       table.insert(all_lines, {
         text = nil,
-        segments = { { text = fmt("  ▸ %d subagent(s) folded", #parent.children), hl = HL.STATUS_DIM } },
+        segments = folded_segs,
       })
     end
   end
@@ -1108,6 +1144,8 @@ function ChatHub:_subscribe_events()
       "CodeCompanionRequestStarted",
       "CodeCompanionToolStarted",
       "CodeCompanionToolFinished",
+      "CodeCompanionToolApprovalRequested",
+      "CodeCompanionToolApprovalFinished",
     },
     callback = function()
       if not self:_is_valid() then return end
