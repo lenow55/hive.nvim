@@ -33,6 +33,10 @@ function M.detect_highlight(line, icons, agent_icons)
     end
   end
 
+  if line:find("⚠", 1, true) or line:match("Approval") or line:match("approval") then
+    return HIGHLIGHTS.approval or "DiagnosticWarn"
+  end
+
   -- Swarm agent status line detection
   if line:match("^%s+.+: working") then return HIGHLIGHTS.running end
   if line:match("^%s+.+: idle") then return HIGHLIGHTS.info end

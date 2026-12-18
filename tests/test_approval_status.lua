@@ -249,4 +249,177 @@ T["approval_status"]["agents._setup_chat_events wires CodeCompanion approval and
   expect.equality(res.rendered_parent, true)
 end
 
+T["approval_status"]["status.detect_highlight highlights approval lines with DiagnosticWarn"] = function()
+  local res = child.lua([[
+    local status = require("hive.tools.subagent.status")
+    return {
+      task_hl = status.detect_highlight("    ⚠ Approval required: `run_command` | ToolCalls: 2"),
+      team_hl = status.detect_highlight("    dev ⚠ approval (`edit_file`) [gpt-5] -> task_1"),
+      plain_hl = status.detect_highlight("    ⚠ Approval required"),
+    }
+  ]])
+
+  expect.equality(res.task_hl, "DiagnosticWarn")
+  expect.equality(res.team_hl, "DiagnosticWarn")
+  expect.equality(res.plain_hl, "DiagnosticWarn")
+end
+
+T["approval_status"]["task status board renders approval required for named and nil tools"] = function()
+  local res = child.lua([=[
+    package.loaded["codecompanion.utils.log"] = {
+      debug = function() end, info = function() end, warn = function() end, error = function() end, trace = function() end,
+    }
+    package.loaded["codecompanion.config"] = { constants = { SYSTEM_ROLE = "system", USER_ROLE = "user", LLM_ROLE = "llm" } }
+    local hierarchy = require("hive.agents.hierarchy")
+    local status_board = require("hive.tools.subagent.status_board")
+    local subagent = require("hive.tools.subagent")
+
+    local parent_buf = vim.api.nvim_create_buf(false, true)
+    local child_buf = vim.api.nvim_create_buf(false, true)
+    hierarchy.create_session({ bufnr = parent_buf, agent_name = "build", agent_type = "agent" })
+
+    subagent.lifecycle.spawn_child = function(args)
+      hierarchy.create_session({
+        bufnr = child_buf,
+        parent_bufnr = args.parent_chat.bufnr,
+        agent_name = args.agent_name,
+        agent_type = "subagent",
+        description = args.description,
+      })
+      hierarchy.set_status(child_buf, "running")
+      return { bufnr = child_buf, messages = {}, ui = {} }, child_buf
+    end
+    subagent.lifecycle.setup_listeners = function() return 1 end
+    subagent.lifecycle.cleanup_listeners = function() end
+
+    require("hive.config").setup({ tools = { async_delivery = true } })
+    local task_tool = require("hive.tools.task")
+    task_tool.cmds[1](
+      { chat = { bufnr = parent_buf } },
+      { tasks = { { subagent_type = "explore", description = "Inspect code", prompt = "Inspect" } } },
+      { output_cb = function() end }
+    )
+
+    hierarchy.set_awaiting_approval(child_buf, "run_command")
+    local board = status_board._boards[parent_buf]
+    local named_lines = table.concat(board.providers[1].build_lines("⠋"), "\n")
+
+    hierarchy.set_awaiting_approval(child_buf, nil)
+    local nil_lines = table.concat(board.providers[1].build_lines("⠋"), "\n")
+
+    -- Stop board timer cleanly
+    for _, key in ipairs(vim.deepcopy(board.keys)) do
+      status_board.unregister(key, parent_buf)
+    end
+
+    return {
+      named_lines = named_lines,
+      nil_lines = nil_lines,
+    }
+  ]=])
+
+  expect.equality(res.named_lines:find("⚠ Approval required: `run_command`", 1, true) ~= nil, true)
+  expect.equality(res.nil_lines:find("⚠ Approval required", 1, true) ~= nil, true)
+  expect.equality(res.nil_lines:find("nil", 1, true) == nil, true)
+end
+
+T["approval_status"]["consult status board renders approval required when child awaits approval"] = function()
+  local res = child.lua([=[
+    package.loaded["codecompanion.utils.log"] = {
+      debug = function() end, info = function() end, warn = function() end, error = function() end, trace = function() end,
+    }
+    package.loaded["codecompanion.config"] = { constants = { SYSTEM_ROLE = "system", USER_ROLE = "user", LLM_ROLE = "llm" } }
+    local hierarchy = require("hive.agents.hierarchy")
+    local status_board = require("hive.tools.subagent.status_board")
+    local subagent = require("hive.tools.subagent")
+
+    local parent_buf = vim.api.nvim_create_buf(false, true)
+    local child_buf = vim.api.nvim_create_buf(false, true)
+    hierarchy.create_session({ bufnr = parent_buf, agent_name = "build", agent_type = "agent" })
+
+    subagent.lifecycle.spawn_child = function(args)
+      hierarchy.create_session({
+        bufnr = child_buf,
+        parent_bufnr = args.parent_chat.bufnr,
+        agent_name = args.agent_name,
+        agent_type = "subagent",
+        description = args.description,
+      })
+      hierarchy.set_status(child_buf, "running")
+      return { bufnr = child_buf, messages = {}, ui = {} }, child_buf
+    end
+    subagent.lifecycle.setup_listeners = function() return 1 end
+    subagent.lifecycle.cleanup_listeners = function() end
+
+    require("hive.config").setup({ tools = { async_delivery = true } })
+    local consult = require("hive.tools.consult")
+    consult.cmds[1](
+      { chat = { bufnr = parent_buf } },
+      { advisor_type = "sage", question = "Review?", description = "Arch check" },
+      { output_cb = function() end }
+    )
+
+    hierarchy.set_awaiting_approval(child_buf, "edit_file")
+    local board = status_board._boards[parent_buf]
+    local lines = table.concat(board.providers[1].build_lines("⠋"), "\n")
+
+    for _, key in ipairs(vim.deepcopy(board.keys)) do
+      status_board.unregister(key, parent_buf)
+    end
+
+    return lines
+  ]=])
+
+  expect.equality(res:find("⚠ Approval required: `edit_file`", 1, true) ~= nil, true)
+end
+
+T["approval_status"]["team status board renders approval status for running teammate awaiting approval"] = function()
+  local res = child.lua([=[
+    package.loaded["codecompanion.utils.log"] = {
+      debug = function() end, info = function() end, warn = function() end, error = function() end, trace = function() end,
+    }
+    package.loaded["codecompanion.config"] = { constants = { SYSTEM_ROLE = "system", USER_ROLE = "user", LLM_ROLE = "llm" } }
+    local hierarchy = require("hive.agents.hierarchy")
+    local runtime_mod = require("hive.team.runtime")
+
+    local parent_buf = vim.api.nvim_create_buf(false, true)
+    local mate_buf = vim.api.nvim_create_buf(false, true)
+    hierarchy.create_session({ bufnr = parent_buf, agent_name = "build", agent_type = "agent" })
+    hierarchy.create_session({ bufnr = mate_buf, parent_bufnr = parent_buf, agent_name = "dev", agent_type = "subagent" })
+    hierarchy.set_status(mate_buf, "running")
+    hierarchy.set_awaiting_approval(mate_buf, "run_command")
+
+    local team = runtime_mod.TeamRuntime.new({
+      manager_chat = { bufnr = parent_buf, messages = {} },
+      name = "alpha",
+    })
+    team.teammates["dev"] = {
+      name = "dev",
+      bufnr = mate_buf,
+      status = "running",
+      current_tool = "run_command",
+      resolved_model_label = "gpt-5",
+    }
+    team.state.members["dev"] = { current_task_id = "task_1" }
+
+    local lines_named = table.concat(team:_build_board_lines("⠋"), "\n")
+    hierarchy.set_awaiting_approval(mate_buf, nil)
+    -- clear current_tool so fallback is nil
+    hierarchy.get_session(mate_buf).current_tool = nil
+    hierarchy.set_awaiting_approval(mate_buf, nil)
+    local lines_nil = table.concat(team:_build_board_lines("⠋"), "\n")
+
+    team:_unregister_status_board()
+
+    return {
+      lines_named = lines_named,
+      lines_nil = lines_nil,
+    }
+  ]=])
+
+  expect.equality(res.lines_named:find("⚠ approval (`run_command`)", 1, true) ~= nil, true)
+  expect.equality(res.lines_nil:find("⚠ approval", 1, true) ~= nil, true)
+  expect.equality(res.lines_nil:find("nil", 1, true) == nil, true)
+end
+
 return T

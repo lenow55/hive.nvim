@@ -177,7 +177,17 @@ local function build_body_lines(state, spinner_char)
 
   if state.status == "running" then
     local tool_info = state.tool_count > 0 and fmt(" | ToolCalls: %d", state.tool_count) or ""
-    if state.current_tool then
+    local ok_h, hierarchy = pcall(require, "hive.agents.hierarchy")
+    local session = ok_h and hierarchy and state.child_bufnr and hierarchy.get_session(state.child_bufnr) or nil
+    if session and session.awaiting_approval then
+      local tool = session.awaiting_approval.tool
+      local icon = utils.STATUS_ICONS.approval or "⚠"
+      if type(tool) == "string" and tool ~= "" then
+        table.insert(lines, fmt("  %s Approval required: `%s`%s", icon, tool, tool_info))
+      else
+        table.insert(lines, fmt("  %s Approval required%s", icon, tool_info))
+      end
+    elseif state.current_tool then
       table.insert(lines, fmt("  %s Running: `%s`%s", spinner_char, state.current_tool, tool_info))
     else
       table.insert(lines, fmt("  %s Working...%s", spinner_char, tool_info))

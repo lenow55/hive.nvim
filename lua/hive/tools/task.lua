@@ -410,6 +410,15 @@ function TaskBatch:build_child_lines(spinner_char)
         local remain_s = math.max(0, math.ceil(((child_state.grace_deadline or 0) - vim.uv.hrtime()) / 1e9))
         status_icon = "⏸"
         status_text = fmt("Interrupted — resume within %ds", remain_s)
+      elseif session.awaiting_approval then
+        local tool_info = summary.completed > 0 and fmt(" | ToolCalls: %d", summary.completed) or ""
+        local tool = session.awaiting_approval.tool
+        status_icon = utils.STATUS_ICONS.approval or "⚠"
+        if type(tool) == "string" and tool ~= "" then
+          status_text = fmt("Approval required: `%s`%s", tool, tool_info)
+        else
+          status_text = "Approval required" .. tool_info
+        end
       elseif session.status == "running" then
         local tool_info = summary.completed > 0 and fmt(" | ToolCalls: %d", summary.completed) or ""
         if summary.current then
