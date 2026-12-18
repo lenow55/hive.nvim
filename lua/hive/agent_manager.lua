@@ -1091,6 +1091,14 @@ function ChatHub:_subscribe_events()
 
   if manager then
     local function on_state_change()
+      if vim.in_fast_event() then
+        vim.schedule(function()
+          if not self:_is_valid() then return end
+          self:_render()
+          self:_ensure_timer()
+        end)
+        return
+      end
       if not self:_is_valid() then return end
       self:_render()
       self:_ensure_timer()

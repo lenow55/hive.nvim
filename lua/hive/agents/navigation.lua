@@ -130,7 +130,9 @@ local function build_winbar(bufnr)
 
   if self_approval then
     local tool = self_approval.tool
-    local label = (type(tool) == "string" and tool ~= "") and fmt("⚠ approval: %s", tool) or "⚠ approval"
+    local label = (type(tool) == "string" and tool ~= "")
+        and fmt("⚠ approval: %s", tool:gsub("%%", "%%%%"))
+      or "⚠ approval"
     table.insert(parts, fmt("%%#DiagnosticWarn#%s%%*", label))
   end
 
@@ -170,6 +172,11 @@ local function update_winbar(bufnr, winid)
 
   local winbar = build_winbar(bufnr)
 
+  if not winbar and M._winbar_state[bufnr] and M._winbar_state[bufnr].auto_attached then
+    M.clear_winbar(bufnr)
+    return
+  end
+
   if winid and vim.api.nvim_win_is_valid(winid) then
     if winbar then
       vim.wo[winid].winbar = winbar
@@ -192,8 +199,11 @@ end
 ---Setup winbar tracking for a chat buffer
 ---@param bufnr number
 ---@param force? boolean Force re-setup even if already set up
-function M.setup_winbar(bufnr, force)
+---@param opts? { auto_attached?: boolean }
+function M.setup_winbar(bufnr, force, opts)
   if M._winbar_state[bufnr] and not force then
+    -- Explicit setup upgrades an auto-attached state into a persistent one
+    if not (opts and opts.auto_attached) then M._winbar_state[bufnr].auto_attached = nil end
     -- Already set up, just refresh
     vim.schedule(function()
       update_winbar(bufnr)
@@ -206,7 +216,7 @@ function M.setup_winbar(bufnr, force)
     if M._winbar_state[bufnr].autocmd_id then pcall(vim.api.nvim_del_autocmd, M._winbar_state[bufnr].autocmd_id) end
   end
 
-  M._winbar_state[bufnr] = { winbar_set = true }
+  M._winbar_state[bufnr] = { winbar_set = true, auto_attached = opts and opts.auto_attached == true or nil }
 
   vim.schedule(function()
     update_winbar(bufnr)
@@ -259,8 +269,12 @@ function M.refresh_winbar(bufnr)
     vim.schedule(function()
       update_winbar(bufnr)
     end)
-  elseif bufnr and vim.api.nvim_buf_is_valid(bufnr) and build_winbar(bufnr) ~= nil then
-    M.setup_winbar(bufnr)
+  elseif bufnr then
+    vim.schedule(function()
+      if vim.api.nvim_buf_is_valid(bufnr) and build_winbar(bufnr) ~= nil then
+        M.setup_winbar(bufnr, false, { auto_attached = true })
+      end
+    end)
   end
 end
 

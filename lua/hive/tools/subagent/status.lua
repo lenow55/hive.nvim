@@ -33,7 +33,7 @@ function M.detect_highlight(line, icons, agent_icons)
     end
   end
 
-  if line:find("⚠", 1, true) or line:match("Approval") or line:match("approval") then
+  if line:find("⚠", 1, true) or line:find("Approval required", 1, true) then
     return HIGHLIGHTS.approval or "DiagnosticWarn"
   end
 

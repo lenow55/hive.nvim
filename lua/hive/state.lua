@@ -304,7 +304,12 @@ end
 function StateManager:_finalize_chat_duration(bufnr, final_status)
   local parent = self:get_parent(bufnr, true)
   if not parent then return end
-  if not parent.total_started and not parent.request_started then return end
+  local had_approval = parent.awaiting_approval ~= nil
+  parent.awaiting_approval = nil
+  if not parent.total_started and not parent.request_started then
+    if had_approval then self:_emit("parent_updated", bufnr, parent) end
+    return
+  end
 
   parent.completed_at = parent.completed_at or vim.uv.now()
   if parent.total_started then
@@ -314,7 +319,6 @@ function StateManager:_finalize_chat_duration(bufnr, final_status)
   end
 
   parent.status = final_status
-  parent.awaiting_approval = nil
   self:_emit("request_completed", bufnr, parent)
   self:schedule_completion(bufnr)
   self:_emit("parent_updated", bufnr, parent)
@@ -435,6 +439,7 @@ function StateManager:on_tool_approval_requested(bufnr, tool_name)
     local session = ok_h and hierarchy and type(hierarchy.get_session) == "function" and hierarchy.get_session(bufnr)
       or nil
     local tool = resolved_name or (session and session.current_tool) or nil
+    if info and info.awaiting_approval and info.awaiting_approval.tool == tool then return end
     local approval = { tool = tool, since = vim.uv.now() }
     parent = parent or self:get_parent(pbuf, true)
     if info then
@@ -449,6 +454,7 @@ function StateManager:on_tool_approval_requested(bufnr, tool_name)
         description = session.description,
         start_time = vim.uv.now(),
         awaiting_approval = approval,
+        _approval_synthetic = true,
       }
     end
     if parent then self:_emit("parent_updated", pbuf, parent) end
@@ -457,7 +463,9 @@ function StateManager:on_tool_approval_requested(bufnr, tool_name)
 
   local own = self:get_parent(bufnr, true)
   if not own then return end
-  own.awaiting_approval = { tool = resolved_name or own.current_tool, since = vim.uv.now() }
+  local tool = resolved_name or own.current_tool
+  if own.awaiting_approval and own.awaiting_approval.tool == tool then return end
+  own.awaiting_approval = { tool = tool, since = vim.uv.now() }
   self:_emit("parent_updated", bufnr, own)
 end
 
@@ -468,17 +476,20 @@ function StateManager:on_tool_approval_finished(bufnr)
   local pbuf, parent, info = self:_find_child_owner(bufnr)
 
   if pbuf then
-    if info then info.awaiting_approval = nil end
+    if not info or not info.awaiting_approval then return end
+    if info._approval_synthetic and parent and parent.subagents then
+      parent.subagents[bufnr] = nil
+    else
+      info.awaiting_approval = nil
+    end
     if parent then self:_emit("parent_updated", pbuf, parent) end
     return
   end
 
   local own = self.parents[bufnr]
-  if not own then return end
-  if own.awaiting_approval then
-    own.awaiting_approval = nil
-    self:_emit("parent_updated", bufnr, own)
-  end
+  if not own or not own.awaiting_approval then return end
+  own.awaiting_approval = nil
+  self:_emit("parent_updated", bufnr, own)
 end
 
 -- ============================================================================

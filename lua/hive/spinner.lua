@@ -410,8 +410,10 @@ function Spinner:_get_active_parent(view)
   if ok_h and hierarchy and type(hierarchy._sessions) == "table" then
     for _, session in pairs(hierarchy._sessions) do
       if session and session.parent_bufnr and session.awaiting_approval and api.nvim_buf_is_valid(session.bufnr) then
-        local pbuf = session.parent_bufnr
-        return { bufnr = pbuf, status = "idle", subagents = {} }, pbuf
+        local pbuf = type(hierarchy.get_root) == "function" and hierarchy.get_root(session.bufnr) or session.parent_bufnr
+        if pbuf and pbuf ~= session.bufnr and api.nvim_buf_is_valid(pbuf) then
+          return parents[pbuf] or { bufnr = pbuf, status = "idle", subagents = {} }, pbuf
+        end
       end
     end
   end
@@ -904,8 +906,12 @@ function Spinner:_needs_animation(view)
   local inline = view.inline or {}
   if inline.active and inline.status == "sending" then return true end
 
-  local active_parent = self:_get_active_parent(view)
+  local active_parent, active_bufnr = self:_get_active_parent(view)
   if not active_parent then return false end
+
+  if active_parent.awaiting_approval ~= nil or _parent_has_awaiting_subagent(active_parent, active_bufnr) then
+    return true
+  end
 
   return active_parent.status ~= "idle"
     and active_parent.status ~= "completed"

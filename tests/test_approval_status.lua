@@ -222,6 +222,12 @@ T["approval_status"]["agents._setup_chat_events wires CodeCompanion approval and
     local after_stop = hierarchy.get_session(child_buf).awaiting_approval
     local state_after_stop = mgr:get_parent(parent_buf).subagents[child_buf].awaiting_approval
 
+    vim.wait(500, function()
+      return vim.tbl_contains(refreshed, parent_buf)
+        and vim.tbl_contains(refreshed, child_buf)
+        and vim.tbl_contains(rendered, parent_buf)
+    end, 10)
+
     navigation.refresh_winbar = orig_refresh
     status_board.render_now = orig_render_now
 
@@ -499,6 +505,125 @@ T["approval_status"]["winbar renders self and child approval badges including pl
   expect.equality(res.parent_wb:find("⚠ 2 approval", 1, true) ~= nil, true)
   expect.equality(res.plain_wb_before:find("⚠ approval: edit_file", 1, true) ~= nil, true)
   expect.equality(res.plain_wb_after, "")
+end
+
+T["approval_status"]["plain chat winbar clears on ChatStopped with spinner active, tears down auto-attached winbar, and escapes percent"] = function()
+  local res = child.lua([=[
+    local state = require("hive.state")
+    local spinner = require("hive.spinner")
+    local agents = require("hive.agents")
+    local navigation = require("hive.agents.navigation")
+
+    -- Real startup order: spinner.setup() BEFORE agents._setup_chat_events()
+    spinner.setup({ window = { enabled = false }, winbar = { enabled = false } })
+    agents._setup_chat_events()
+
+    local plain_buf = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_set_option_value("filetype", "codecompanion", { buf = plain_buf })
+    vim.api.nvim_set_current_buf(plain_buf)
+    local win = vim.api.nvim_get_current_win()
+
+    -- Tool name containing '%' must be escaped so winbar never errors
+    vim.api.nvim_exec_autocmds("User", {
+      pattern = "CodeCompanionToolApprovalRequested",
+      data = { bufnr = plain_buf, name = "mcp%tool" },
+    })
+    vim.wait(500, function()
+      return vim.wo[win].winbar:find("approval:", 1, true) ~= nil
+    end)
+    local wb_during = vim.wo[win].winbar
+
+    -- Stop chat WITHOUT firing ToolApprovalFinished (even with no prior ChatSubmitted)
+    vim.api.nvim_exec_autocmds("User", {
+      pattern = "CodeCompanionChatStopped",
+      data = { bufnr = plain_buf },
+    })
+    vim.wait(500, function()
+      return vim.wo[win].winbar == "" and navigation._winbar_state[plain_buf] == nil
+    end)
+    local wb_after_stop = vim.wo[win].winbar
+    local state_torn_down = navigation._winbar_state[plain_buf] == nil
+
+    -- Third-party winbar must NOT be clobbered on WinEnter after auto-teardown
+    vim.wo[win].winbar = "custom-winbar"
+    vim.api.nvim_exec_autocmds("WinEnter", { buffer = plain_buf })
+    vim.wait(50)
+    local wb_after_winenter = vim.wo[win].winbar
+
+    return {
+      wb_during = wb_during,
+      wb_after_stop = wb_after_stop,
+      state_torn_down = state_torn_down,
+      wb_after_winenter = wb_after_winenter,
+      state_approval_after = state.instance():get_parent(plain_buf) and state.instance():get_parent(plain_buf).awaiting_approval,
+    }
+  ]=])
+
+  expect.equality(res.wb_during:find("mcp%%tool", 1, true) ~= nil, true)
+  expect.equality(res.wb_after_stop, "")
+  expect.equality(res.state_torn_down, true)
+  expect.equality(res.wb_after_winenter, "custom-winbar")
+  expect.equality(res.state_approval_after, nil)
+end
+
+T["approval_status"]["synthetic child approval entry is removed on finish and duplicate approval calls do not re-emit"] = function()
+  local res = child.lua([=[
+    local state = require("hive.state")
+    local hierarchy = require("hive.agents.hierarchy")
+    state.setup({})
+    local mgr = state.instance()
+
+    local parent_buf = vim.api.nvim_create_buf(false, true)
+    local mate_buf = vim.api.nvim_create_buf(false, true)
+    hierarchy.create_session({ bufnr = parent_buf, agent_name = "build", agent_type = "agent" })
+    hierarchy.create_session({ bufnr = mate_buf, parent_bufnr = parent_buf, agent_name = "dev", agent_type = "subagent" })
+    hierarchy.set_status(mate_buf, "running")
+
+    local emits = 0
+    mgr:on("parent_updated", function() emits = emits + 1 end)
+
+    -- Team teammate never fired on_subagent_started, so state creates a synthetic entry
+    mgr:on_tool_approval_requested(mate_buf, "run_command")
+    local emits_after_first = emits
+    mgr:on_tool_approval_requested(mate_buf, "run_command")
+    local emits_after_dup_req = emits
+
+    local has_during = mgr:get_parent(parent_buf).subagents[mate_buf] ~= nil
+
+    mgr:on_tool_approval_finished(mate_buf)
+    local emits_after_fin = emits
+    mgr:on_tool_approval_finished(mate_buf)
+    local emits_after_dup_fin = emits
+
+    local entry_after_fin = mgr:get_parent(parent_buf).subagents[mate_buf]
+
+    return {
+      has_during = has_during,
+      entry_after_fin = entry_after_fin,
+      dup_req_delta = emits_after_dup_req - emits_after_first,
+      dup_fin_delta = emits_after_dup_fin - emits_after_fin,
+    }
+  ]=])
+
+  expect.equality(res.has_during, true)
+  expect.equality(res.entry_after_fin, nil)
+  expect.equality(res.dup_req_delta, 0)
+  expect.equality(res.dup_fin_delta, 0)
+end
+
+T["approval_status"]["status.detect_highlight does not mis-highlight normal lines containing the word approval"] = function()
+  local res = child.lua([[
+    local status = require("hive.tools.subagent.status")
+    return {
+      team_working = status.detect_highlight("    dev ⠋ working (`read_file`) [gpt-5] -> fix_approval"),
+      swarm_working = status.detect_highlight("    dev: working -> fix_approval"),
+      real_approval = status.detect_highlight("    dev ⚠ approval (`run_command`) [gpt-5] -> fix_approval"),
+    }
+  ]])
+
+  expect.equality(res.team_working, "Comment")
+  expect.equality(res.swarm_working, "WarningMsg")
+  expect.equality(res.real_approval, "DiagnosticWarn")
 end
 
 return T

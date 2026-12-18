@@ -410,4 +410,62 @@ T["spinner"]["wakes up for async_delivery child awaiting approval even when pare
   expect.equality(res.text:find("↳ Implementer ⚠ approval: edit_file", 1, true) ~= nil, true)
 end
 
+T["spinner"]["resolves grandchild approval to root parent, ignores invalid parents, and keeps animating under async_delivery"] = function()
+  local res = child.lua([=[
+    local hierarchy = require("hive.agents.hierarchy")
+    local root_buf = vim.api.nvim_create_buf(false, true)
+    local child_buf = vim.api.nvim_create_buf(false, true)
+    local grand_buf = vim.api.nvim_create_buf(false, true)
+
+    hierarchy.create_session({ bufnr = root_buf, agent_name = "build", agent_type = "agent" })
+    hierarchy.create_session({ bufnr = child_buf, parent_bufnr = root_buf, agent_name = "lead", agent_type = "subagent" })
+    hierarchy.create_session({ bufnr = grand_buf, parent_bufnr = child_buf, agent_name = "worker", agent_type = "subagent" })
+    hierarchy.set_status(child_buf, "running")
+    hierarchy.set_status(grand_buf, "running")
+    hierarchy.set_awaiting_approval(grand_buf, "run_command")
+
+    -- Empty view.parents simulates parent reset/absent under async_delivery
+    local view = {
+      parents = {},
+      active_parent_bufnr = nil,
+      inline = {},
+    }
+    _G._state_manager = {
+      on = function() end,
+      get_view = function() return view end,
+      get_parent_view = function() return view end,
+    }
+
+    local spinner = require("hive.spinner")
+    spinner.setup({
+      spinner = { frames = { "*" }, interval = 80 },
+      subagent_spinner = { frames = { "⠋" } },
+      window = { enabled = false },
+    })
+
+    local inst = spinner._get_instance()
+    local active_parent, active_bufnr = inst:_get_active_parent(view)
+    local animates = inst:_needs_animation(view)
+
+    -- Also verify that wiping root_buf stops fallback from returning an invalid parent
+    vim.api.nvim_buf_delete(root_buf, { force = true })
+    local after_wipe_parent, after_wipe_bufnr = inst:_get_active_parent(view)
+
+    return {
+      active_bufnr = active_bufnr,
+      root_buf = root_buf,
+      has_active_parent = active_parent ~= nil,
+      animates = animates,
+      after_wipe_parent = after_wipe_parent,
+      after_wipe_bufnr = after_wipe_bufnr,
+    }
+  ]=])
+
+  expect.equality(res.has_active_parent, true)
+  expect.equality(res.active_bufnr, res.root_buf)
+  expect.equality(res.animates, true)
+  expect.equality(res.after_wipe_parent, nil)
+  expect.equality(res.after_wipe_bufnr, nil)
+end
+
 return T

@@ -251,7 +251,7 @@ function M.clear_awaiting_approval(bufnr)
   session.awaiting_approval = nil
 end
 
----Get valid child sessions currently awaiting tool approval
+---Get valid descendant sessions currently awaiting tool approval
 ---@param parent_bufnr number
 ---@return Hive.Session[]
 function M.get_awaiting_approval_children(parent_bufnr)
@@ -259,12 +259,24 @@ function M.get_awaiting_approval_children(parent_bufnr)
   if not parent then return {} end
 
   local awaiting = {}
-  for _, child_bufnr in ipairs(parent.children) do
-    local child = M._sessions[child_bufnr]
-    if child and child.awaiting_approval and vim.api.nvim_buf_is_valid(child.bufnr) then
-      table.insert(awaiting, child)
+  local visited = { [parent_bufnr] = true }
+
+  local function visit(node)
+    for _, child_bufnr in ipairs(node.children or {}) do
+      if not visited[child_bufnr] then
+        visited[child_bufnr] = true
+        local child = M._sessions[child_bufnr]
+        if child then
+          if child.awaiting_approval and vim.api.nvim_buf_is_valid(child.bufnr) then
+            table.insert(awaiting, child)
+          end
+          visit(child)
+        end
+      end
     end
   end
+
+  visit(parent)
   return awaiting
 end
 
