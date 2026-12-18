@@ -193,14 +193,86 @@ function M._setup_chat_events()
         local ok_builder, builder = pcall(require, "hive.builder")
         if ok_builder and builder and type(builder.clear) == "function" then builder.clear(bufnr) end
 
+        local closed_parent_bufnr = session and session.parent_bufnr or nil
         M._chat_agents[bufnr] = nil
+        hierarchy.clear_awaiting_approval(bufnr)
+        local ok_state, state_mod = pcall(require, "hive.state")
+        local mgr = ok_state and state_mod and state_mod.instance and state_mod.instance() or nil
+        if mgr and type(mgr.on_tool_approval_finished) == "function" then mgr:on_tool_approval_finished(bufnr) end
         hierarchy.remove(bufnr)
         pcall(vim.diagnostic.reset, nil, bufnr)
+        if closed_parent_bufnr then
+          local ok_nav, navigation = pcall(require, "hive.agents.navigation")
+          if ok_nav and navigation and type(navigation.refresh_winbar) == "function" then
+            navigation.refresh_winbar(closed_parent_bufnr)
+          end
+        end
 
         if #children_to_close > 0 then
           vim.schedule(function()
             close_children_recursive(children_to_close)
           end)
+        end
+      end
+    end,
+  })
+
+  local function refresh_approval_ui(bufnr, parent_bufnr)
+    local ok_nav, navigation = pcall(require, "hive.agents.navigation")
+    if ok_nav and navigation and type(navigation.refresh_winbar) == "function" then
+      navigation.refresh_winbar(bufnr)
+      if parent_bufnr then navigation.refresh_winbar(parent_bufnr) end
+    end
+    if parent_bufnr then
+      local ok_board, status_board = pcall(require, "hive.tools.subagent.status_board")
+      if ok_board and status_board and type(status_board.render_now) == "function" then
+        status_board.render_now(parent_bufnr)
+      end
+    end
+  end
+
+  vim.api.nvim_create_autocmd("User", {
+    pattern = {
+      "CodeCompanionToolApprovalRequested",
+      "CodeCompanionToolApprovalFinished",
+      "CodeCompanionChatDone",
+      "CodeCompanionChatStopped",
+    },
+    callback = function(event)
+      local data = event.data
+      local bufnr = data and data.bufnr
+      if not bufnr then return end
+
+      local hierarchy = require("hive.agents.hierarchy")
+      local ok_state, state_mod = pcall(require, "hive.state")
+      local mgr = ok_state and state_mod and state_mod.instance and state_mod.instance() or nil
+      local session = hierarchy.get_session(bufnr)
+      local parent_bufnr = session and session.parent_bufnr or nil
+
+      if event.match == "CodeCompanionToolApprovalRequested" then
+        local tool = (type(data.name) == "string" and data.name ~= "") and data.name
+          or (session and session.current_tool)
+          or (mgr and mgr:get_parent(bufnr) and mgr:get_parent(bufnr).current_tool)
+          or nil
+        hierarchy.set_awaiting_approval(bufnr, tool)
+        if mgr and type(mgr.on_tool_approval_requested) == "function" then
+          mgr:on_tool_approval_requested(bufnr, tool)
+        end
+        refresh_approval_ui(bufnr, parent_bufnr)
+      else
+        local had_approval = (session and session.awaiting_approval ~= nil)
+          or (mgr and mgr:get_parent(bufnr) and mgr:get_parent(bufnr).awaiting_approval ~= nil)
+          or (
+            parent_bufnr
+            and mgr
+            and mgr:get_parent(parent_bufnr)
+            and mgr:get_parent(parent_bufnr).subagents[bufnr]
+            and mgr:get_parent(parent_bufnr).subagents[bufnr].awaiting_approval ~= nil
+          )
+        hierarchy.clear_awaiting_approval(bufnr)
+        if mgr and type(mgr.on_tool_approval_finished) == "function" then mgr:on_tool_approval_finished(bufnr) end
+        if event.match == "CodeCompanionToolApprovalFinished" or had_approval then
+          refresh_approval_ui(bufnr, parent_bufnr)
         end
       end
     end,

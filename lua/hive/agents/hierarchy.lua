@@ -36,6 +36,7 @@ local M = {}
 ---@field tool_progress table<string, Hive.ToolProgress> Tool execution tracking by tool call id
 ---@field tool_count number Total tool calls
 ---@field current_tool? string Currently running tool name
+---@field awaiting_approval? { tool?: string, since: number } Pending tool approval prompt state
 ---@field status_extmark? number Extmark ID for status line in parent chat
 ---@field status_line? number Line number of status in parent chat
 
@@ -218,6 +219,7 @@ function M.set_status(bufnr, status, result)
   if result then session.result = result end
 
   if status == "completed" or status == "failed" or status == "cancelled" then
+    session.awaiting_approval = nil
     session.completed_at = os.time()
     if session.started_at then session.duration_ms = math.floor((vim.loop.hrtime() - session.started_at) / 1000000) end
   end
@@ -225,6 +227,45 @@ function M.set_status(bufnr, status, result)
   local navigation = require("hive.agents.navigation")
   navigation.refresh_winbar(bufnr)
   if session.parent_bufnr then navigation.refresh_winbar(session.parent_bufnr) end
+end
+
+---Record that a session is awaiting user tool approval
+---@param bufnr number
+---@param tool_name? string
+function M.set_awaiting_approval(bufnr, tool_name)
+  local session = M._sessions[bufnr]
+  if not session then return end
+
+  local resolved = (type(tool_name) == "string" and tool_name ~= "") and tool_name or session.current_tool
+  session.awaiting_approval = {
+    tool = resolved,
+    since = vim.uv.now(),
+  }
+end
+
+---Clear pending tool approval state on a session
+---@param bufnr number
+function M.clear_awaiting_approval(bufnr)
+  local session = M._sessions[bufnr]
+  if not session then return end
+  session.awaiting_approval = nil
+end
+
+---Get valid child sessions currently awaiting tool approval
+---@param parent_bufnr number
+---@return Hive.Session[]
+function M.get_awaiting_approval_children(parent_bufnr)
+  local parent = M._sessions[parent_bufnr]
+  if not parent then return {} end
+
+  local awaiting = {}
+  for _, child_bufnr in ipairs(parent.children) do
+    local child = M._sessions[child_bufnr]
+    if child and child.awaiting_approval and vim.api.nvim_buf_is_valid(child.bufnr) then
+      table.insert(awaiting, child)
+    end
+  end
+  return awaiting
 end
 
 ---Record tool start

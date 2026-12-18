@@ -38,6 +38,7 @@ end
 ---@field description? string
 ---@field start_time number vim.uv.now() milliseconds
 ---@field duration_ms? number Final duration after completion
+---@field awaiting_approval? { tool?: string, since: number } Pending tool approval state
 
 ---@class Hive.ParentState
 ---@field bufnr number
@@ -54,6 +55,7 @@ end
 ---@field provider? string
 ---@field interaction_type? string
 ---@field current_tool? string
+---@field awaiting_approval? { tool?: string, since: number } Pending tool approval state
 ---@field active_tools table<string, boolean>
 ---@field subagents table<number, Hive.SubagentInfo>
 ---@field active_subagent_count number
@@ -150,6 +152,7 @@ function StateManager:_create_parent_state(bufnr)
     provider = nil,
     interaction_type = nil,
     current_tool = nil,
+    awaiting_approval = nil,
     active_tools = {},
     subagents = {},
     active_subagent_count = 0,
@@ -199,6 +202,7 @@ function StateManager:reset_parent_state(bufnr)
   parent.request_finished = false
   parent.request_final_status = nil
   parent.current_tool = nil
+  parent.awaiting_approval = nil
   parent.active_tools = {}
   parent.subagents = {}
   parent.active_subagent_count = 0
@@ -242,6 +246,7 @@ function StateManager:on_request_started(bufnr, request_id)
   parent.duration_ms = nil
   parent.completed_at = nil
   parent.current_tool = nil
+  parent.awaiting_approval = nil
   parent.active_tools = {}
   self:_emit("parent_updated", bufnr, parent)
 end
@@ -309,6 +314,7 @@ function StateManager:_finalize_chat_duration(bufnr, final_status)
   end
 
   parent.status = final_status
+  parent.awaiting_approval = nil
   self:_emit("request_completed", bufnr, parent)
   self:schedule_completion(bufnr)
   self:_emit("parent_updated", bufnr, parent)
@@ -397,6 +403,83 @@ function StateManager:on_tool_finished(bufnr, tool_name)
   self:_emit("parent_updated", bufnr, parent)
 end
 
+---Locate parent state and subagent info if bufnr belongs to a child chat
+---@param bufnr number
+---@return number|nil parent_bufnr, Hive.ParentState|nil parent, Hive.SubagentInfo|nil info
+function StateManager:_find_child_owner(bufnr)
+  local ok_h, hierarchy = pcall(require, "hive.agents.hierarchy")
+  if ok_h and hierarchy and type(hierarchy.get_parent) == "function" then
+    local pbuf = hierarchy.get_parent(bufnr)
+    if pbuf then
+      local parent = self.parents[pbuf]
+      return pbuf, parent, parent and parent.subagents[bufnr] or nil
+    end
+  end
+
+  for pbuf, parent in pairs(self.parents) do
+    if parent.subagents and parent.subagents[bufnr] then return pbuf, parent, parent.subagents[bufnr] end
+  end
+  return nil, nil, nil
+end
+
+---Record that a chat (parent or child subagent) is awaiting tool approval
+---@param bufnr number
+---@param tool_name? string
+function StateManager:on_tool_approval_requested(bufnr, tool_name)
+  if not bufnr then return end
+  local resolved_name = (type(tool_name) == "string" and tool_name ~= "") and tool_name or nil
+  local pbuf, parent, info = self:_find_child_owner(bufnr)
+
+  if pbuf then
+    local ok_h, hierarchy = pcall(require, "hive.agents.hierarchy")
+    local session = ok_h and hierarchy and hierarchy.get_session(bufnr) or nil
+    local tool = resolved_name or (session and session.current_tool) or nil
+    local approval = { tool = tool, since = vim.uv.now() }
+    parent = parent or self:get_parent(pbuf, true)
+    if info then
+      info.awaiting_approval = approval
+    elseif parent and session then
+      parent.subagents[bufnr] = {
+        child_bufnr = bufnr,
+        agent_name = session.agent_name or "unknown",
+        agent_type = session.agent_type or "task",
+        status = "running",
+        tool_count = session.tool_count or 0,
+        description = session.description,
+        start_time = vim.uv.now(),
+        awaiting_approval = approval,
+      }
+    end
+    if parent then self:_emit("parent_updated", pbuf, parent) end
+    return
+  end
+
+  local own = self:get_parent(bufnr, true)
+  if not own then return end
+  own.awaiting_approval = { tool = resolved_name or own.current_tool, since = vim.uv.now() }
+  self:_emit("parent_updated", bufnr, own)
+end
+
+---Clear pending tool approval state for a chat (parent or child subagent)
+---@param bufnr number
+function StateManager:on_tool_approval_finished(bufnr)
+  if not bufnr then return end
+  local pbuf, parent, info = self:_find_child_owner(bufnr)
+
+  if pbuf then
+    if info then info.awaiting_approval = nil end
+    if parent then self:_emit("parent_updated", pbuf, parent) end
+    return
+  end
+
+  local own = self.parents[bufnr]
+  if not own then return end
+  if own.awaiting_approval then
+    own.awaiting_approval = nil
+    self:_emit("parent_updated", bufnr, own)
+  end
+end
+
 -- ============================================================================
 -- Subagent State
 -- ============================================================================
@@ -443,6 +526,7 @@ function StateManager:on_subagent_completed(parent_bufnr, child_bufnr, status, d
   if not info or info.status ~= "running" then return end
 
   info.status = status == "success" and "completed" or (status or "failed")
+  info.awaiting_approval = nil
   info.tool_count = tool_count or info.tool_count
   info.duration_ms = duration_ms or (vim.uv.now() - info.start_time)
   parent.active_subagent_count = math.max(0, parent.active_subagent_count - 1)
@@ -703,6 +787,9 @@ function StateManager:get_view()
       model = parent.model,
       provider = parent.provider,
       current_tool = parent.current_tool,
+      awaiting_approval = parent.awaiting_approval
+          and { tool = parent.awaiting_approval.tool, since = parent.awaiting_approval.since }
+        or nil,
       subagents = {},
       is_child = is_child(bufnr),
     }
@@ -717,6 +804,9 @@ function StateManager:get_view()
         description = info.description,
         start_time = info.start_time,
         duration_ms = info.duration_ms,
+        awaiting_approval = info.awaiting_approval
+            and { tool = info.awaiting_approval.tool, since = info.awaiting_approval.since }
+          or nil,
       }
     end
 
