@@ -1,5 +1,23 @@
 # Changelog
 
+## [4.2.0](https://github.com/lenow55/hive.nvim/compare/v4.1.0...v4.2.0) (2026-12-18)
+
+
+### Features
+
+* **approval:** track tool awaiting_approval state in hierarchy and state manager ([0f8b811](https://github.com/lenow55/hive.nvim/commit/0f8b81171cc06a096b15fadc92b4140ff38e4ad5))
+* **hub:** display tool approval required state in Chat Hub (gA) ([e4b8381](https://github.com/lenow55/hive.nvim/commit/e4b8381b4828044f97ce39c6abbaf213e6e63303))
+* **spinner:** show tool approval status and wake spinner for async subagents ([57ade1f](https://github.com/lenow55/hive.nvim/commit/57ade1f144b3a5a29e9e22b81ff13a76b96106ef))
+* **status-board:** show tool approval required for task, consult, and team subagents ([80a7eb0](https://github.com/lenow55/hive.nvim/commit/80a7eb0899e08caafca2e536d3f9e4f138d09851))
+* **winbar:** show tool approval badges on parent and child chats ([d4c9bc3](https://github.com/lenow55/hive.nvim/commit/d4c9bc37a261b0abc32a2eebcf8d801341e81490))
+
+
+### Bug Fixes
+
+* **approval:** address code review findings (winbar teardown, synthetic state leak, fast-event safety, spinner root/animation) ([061244b](https://github.com/lenow55/hive.nvim/commit/061244b0436011c6dd760b8d7c2432c9a5ed1efa))
+* **approval:** guard minimal test mocks for hierarchy.get_session and state.get_parent ([0124fcf](https://github.com/lenow55/hive.nvim/commit/0124fcfa2eabb5f00728d4de7f74e56d4797af4f))
+* **cleanup:** reset diagnostics before deleting chat buffers in autocmds ([88fec64](https://github.com/lenow55/hive.nvim/commit/88fec641d220da2f9da4bff6e281f67a37ae166c))
+
 ## [4.1.0](https://github.com/lenow55/hive.nvim/compare/v4.0.0...v4.1.0) (2026-12-16)
 
 
