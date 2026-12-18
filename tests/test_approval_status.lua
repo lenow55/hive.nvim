@@ -422,4 +422,83 @@ T["approval_status"]["team status board renders approval status for running team
   expect.equality(res.lines_nil:find("nil", 1, true) == nil, true)
 end
 
+T["approval_status"]["winbar renders self and child approval badges including plain chats without named agents"] = function()
+  local res = child.lua([=[
+    local state = require("hive.state")
+    local hierarchy = require("hive.agents.hierarchy")
+    local navigation = require("hive.agents.navigation")
+    local agents = require("hive.agents")
+
+    state.setup({})
+    agents._setup_chat_events()
+
+    local parent_buf = vim.api.nvim_create_buf(false, true)
+    local c1 = vim.api.nvim_create_buf(false, true)
+    local c2 = vim.api.nvim_create_buf(false, true)
+    local plain_buf = vim.api.nvim_create_buf(false, true)
+
+    hierarchy.create_session({ bufnr = parent_buf, agent_name = "build", agent_type = "agent" })
+    hierarchy.create_session({ bufnr = c1, parent_bufnr = parent_buf, agent_name = "impl1", agent_type = "subagent" })
+    hierarchy.create_session({ bufnr = c2, parent_bufnr = parent_buf, agent_name = "impl2", agent_type = "subagent" })
+    hierarchy.set_status(c1, "running")
+    hierarchy.set_status(c2, "running")
+
+    -- Open windows displaying parent_buf, c1, and plain_buf
+    vim.api.nvim_set_current_buf(parent_buf)
+    local parent_win = vim.api.nvim_get_current_win()
+    vim.cmd("split")
+    vim.api.nvim_set_current_buf(c1)
+    local child_win = vim.api.nvim_get_current_win()
+    vim.cmd("split")
+    vim.api.nvim_set_current_buf(plain_buf)
+    local plain_win = vim.api.nvim_get_current_win()
+
+    vim.api.nvim_exec_autocmds("User", {
+      pattern = "CodeCompanionToolApprovalRequested",
+      data = { bufnr = c1, name = "run_command" },
+    })
+    vim.api.nvim_exec_autocmds("User", {
+      pattern = "CodeCompanionToolApprovalRequested",
+      data = { bufnr = c2, name = "edit_file" },
+    })
+    vim.wait(500, function()
+      return vim.wo[child_win].winbar:find("run_command", 1, true) ~= nil
+        and vim.wo[parent_win].winbar:find("2 approval", 1, true) ~= nil
+    end)
+
+    local child_wb = vim.wo[child_win].winbar
+    local parent_wb = vim.wo[parent_win].winbar
+
+    vim.api.nvim_exec_autocmds("User", {
+      pattern = "CodeCompanionToolApprovalRequested",
+      data = { bufnr = plain_buf, name = "edit_file" },
+    })
+    vim.wait(500, function()
+      return vim.wo[plain_win].winbar:find("edit_file", 1, true) ~= nil
+    end)
+    local plain_wb_before = vim.wo[plain_win].winbar
+
+    vim.api.nvim_exec_autocmds("User", {
+      pattern = "CodeCompanionToolApprovalFinished",
+      data = { bufnr = plain_buf, choice = "Accept" },
+    })
+    vim.wait(500, function()
+      return vim.wo[plain_win].winbar == ""
+    end)
+    local plain_wb_after = vim.wo[plain_win].winbar
+
+    return {
+      child_wb = child_wb,
+      parent_wb = parent_wb,
+      plain_wb_before = plain_wb_before,
+      plain_wb_after = plain_wb_after,
+    }
+  ]=])
+
+  expect.equality(res.child_wb:find("⚠ approval: run_command", 1, true) ~= nil, true)
+  expect.equality(res.parent_wb:find("⚠ 2 approval", 1, true) ~= nil, true)
+  expect.equality(res.plain_wb_before:find("⚠ approval: edit_file", 1, true) ~= nil, true)
+  expect.equality(res.plain_wb_after, "")
+end
+
 return T

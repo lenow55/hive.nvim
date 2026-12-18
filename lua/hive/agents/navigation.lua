@@ -56,7 +56,26 @@ local function build_winbar(bufnr)
       and (builder.pending_count(bufnr) or 0)
     or 0
 
-  if not session and not agent_name and not inherit_enabled and pending_blueprints == 0 then return nil end
+  local ok_state, state_mod = pcall(require, "hive.state")
+  local state_mgr = ok_state and state_mod and state_mod.instance and state_mod.instance() or nil
+  local state_parent = state_mgr and state_mgr:get_parent(bufnr) or nil
+  local self_approval = (session and session.awaiting_approval)
+    or (state_parent and state_parent.awaiting_approval)
+    or nil
+  local awaiting_children = (type(hierarchy.get_awaiting_approval_children) == "function")
+      and hierarchy.get_awaiting_approval_children(bufnr)
+    or {}
+
+  if
+    not session
+    and not agent_name
+    and not inherit_enabled
+    and pending_blueprints == 0
+    and not self_approval
+    and #awaiting_children == 0
+  then
+    return nil
+  end
 
   local parts = {}
 
@@ -107,6 +126,16 @@ local function build_winbar(bufnr)
 
   if pending_blueprints > 0 then
     table.insert(parts, fmt("%%#DiagnosticWarn#blueprints: %d%%*", pending_blueprints))
+  end
+
+  if self_approval then
+    local tool = self_approval.tool
+    local label = (type(tool) == "string" and tool ~= "") and fmt("⚠ approval: %s", tool) or "⚠ approval"
+    table.insert(parts, fmt("%%#DiagnosticWarn#%s%%*", label))
+  end
+
+  if #awaiting_children > 0 then
+    table.insert(parts, fmt("%%#DiagnosticWarn#⚠ %d approval%%*", #awaiting_children))
   end
 
   if #parts == 0 then return nil end
@@ -226,9 +255,13 @@ end
 ---Refresh winbar for a buffer (call after hierarchy changes)
 ---@param bufnr number
 function M.refresh_winbar(bufnr)
-  if M._winbar_state[bufnr] then vim.schedule(function()
-    update_winbar(bufnr)
-  end) end
+  if M._winbar_state[bufnr] then
+    vim.schedule(function()
+      update_winbar(bufnr)
+    end)
+  elseif bufnr and vim.api.nvim_buf_is_valid(bufnr) and build_winbar(bufnr) ~= nil then
+    M.setup_winbar(bufnr)
+  end
 end
 
 ---Briefly show model info in the winbar then fade it out
