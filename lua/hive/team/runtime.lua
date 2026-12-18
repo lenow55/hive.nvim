@@ -1328,7 +1328,10 @@ function TeammateRuntime:teardown()
   pcall(subagent.lifecycle.cleanup_listeners, self.aug)
   self.aug = nil
   self:_stop_grace_timer()
-  if self.bufnr and api.nvim_buf_is_valid(self.bufnr) then pcall(api.nvim_buf_delete, self.bufnr, { force = true }) end
+  if self.bufnr then
+    pcall(vim.diagnostic.reset, nil, self.bufnr)
+    if api.nvim_buf_is_valid(self.bufnr) then pcall(api.nvim_buf_delete, self.bufnr, { force = true }) end
+  end
 end
 
 function TeammateRuntime:on_stopped()
@@ -1469,7 +1472,21 @@ function TeamRuntime:_build_board_lines(spinner_char)
     local teammate = self.teammates[name]
     local member = self.state.members[name]
     local status_str
-    if teammate.status == MEMBER_STATUS.RUNNING then
+    local ok_h, hierarchy = pcall(require, "hive.agents.hierarchy")
+    local session = ok_h
+        and hierarchy
+        and type(hierarchy.get_session) == "function"
+        and teammate.bufnr
+        and hierarchy.get_session(teammate.bufnr)
+      or nil
+    if teammate.status == MEMBER_STATUS.RUNNING and session and session.awaiting_approval then
+      local tool = session.awaiting_approval.tool
+      if type(tool) == "string" and tool ~= "" then
+        status_str = fmt("⚠ approval (`%s`)", tool)
+      else
+        status_str = "⚠ approval"
+      end
+    elseif teammate.status == MEMBER_STATUS.RUNNING then
       if teammate.current_tool then
         status_str = fmt("%s working (`%s`)", spinner_char, teammate.current_tool)
       else

@@ -56,7 +56,26 @@ local function build_winbar(bufnr)
       and (builder.pending_count(bufnr) or 0)
     or 0
 
-  if not session and not agent_name and not inherit_enabled and pending_blueprints == 0 then return nil end
+  local ok_state, state_mod = pcall(require, "hive.state")
+  local state_mgr = ok_state and state_mod and type(state_mod.instance) == "function" and state_mod.instance() or nil
+  local state_parent = state_mgr and type(state_mgr.get_parent) == "function" and state_mgr:get_parent(bufnr) or nil
+  local self_approval = (session and session.awaiting_approval)
+    or (state_parent and state_parent.awaiting_approval)
+    or nil
+  local awaiting_children = (type(hierarchy.get_awaiting_approval_children) == "function")
+      and hierarchy.get_awaiting_approval_children(bufnr)
+    or {}
+
+  if
+    not session
+    and not agent_name
+    and not inherit_enabled
+    and pending_blueprints == 0
+    and not self_approval
+    and #awaiting_children == 0
+  then
+    return nil
+  end
 
   local parts = {}
 
@@ -109,6 +128,18 @@ local function build_winbar(bufnr)
     table.insert(parts, fmt("%%#DiagnosticWarn#blueprints: %d%%*", pending_blueprints))
   end
 
+  if self_approval then
+    local tool = self_approval.tool
+    local label = (type(tool) == "string" and tool ~= "")
+        and fmt("⚠ approval: %s", tool:gsub("%%", "%%%%"))
+      or "⚠ approval"
+    table.insert(parts, fmt("%%#DiagnosticWarn#%s%%*", label))
+  end
+
+  if #awaiting_children > 0 then
+    table.insert(parts, fmt("%%#DiagnosticWarn#⚠ %d approval%%*", #awaiting_children))
+  end
+
   if #parts == 0 then return nil end
 
   local ok_spinner, spinner = pcall(require, "hive.spinner")
@@ -141,6 +172,11 @@ local function update_winbar(bufnr, winid)
 
   local winbar = build_winbar(bufnr)
 
+  if not winbar and M._winbar_state[bufnr] and M._winbar_state[bufnr].auto_attached then
+    M.clear_winbar(bufnr)
+    return
+  end
+
   if winid and vim.api.nvim_win_is_valid(winid) then
     if winbar then
       vim.wo[winid].winbar = winbar
@@ -163,8 +199,11 @@ end
 ---Setup winbar tracking for a chat buffer
 ---@param bufnr number
 ---@param force? boolean Force re-setup even if already set up
-function M.setup_winbar(bufnr, force)
+---@param opts? { auto_attached?: boolean }
+function M.setup_winbar(bufnr, force, opts)
   if M._winbar_state[bufnr] and not force then
+    -- Explicit setup upgrades an auto-attached state into a persistent one
+    if not (opts and opts.auto_attached) then M._winbar_state[bufnr].auto_attached = nil end
     -- Already set up, just refresh
     vim.schedule(function()
       update_winbar(bufnr)
@@ -177,7 +216,7 @@ function M.setup_winbar(bufnr, force)
     if M._winbar_state[bufnr].autocmd_id then pcall(vim.api.nvim_del_autocmd, M._winbar_state[bufnr].autocmd_id) end
   end
 
-  M._winbar_state[bufnr] = { winbar_set = true }
+  M._winbar_state[bufnr] = { winbar_set = true, auto_attached = opts and opts.auto_attached == true or nil }
 
   vim.schedule(function()
     update_winbar(bufnr)
@@ -226,9 +265,17 @@ end
 ---Refresh winbar for a buffer (call after hierarchy changes)
 ---@param bufnr number
 function M.refresh_winbar(bufnr)
-  if M._winbar_state[bufnr] then vim.schedule(function()
-    update_winbar(bufnr)
-  end) end
+  if M._winbar_state[bufnr] then
+    vim.schedule(function()
+      update_winbar(bufnr)
+    end)
+  elseif bufnr then
+    vim.schedule(function()
+      if vim.api.nvim_buf_is_valid(bufnr) and build_winbar(bufnr) ~= nil then
+        M.setup_winbar(bufnr, false, { auto_attached = true })
+      end
+    end)
+  end
 end
 
 ---Briefly show model info in the winbar then fade it out

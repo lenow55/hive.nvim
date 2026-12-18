@@ -730,4 +730,82 @@ T["agents"]["setup registers approve_blueprints keymap, clears blueprints on Cod
   expect.equality(summary.approved_after_close, 0)
 end
 
+T["agents"]["CodeCompanionChatClosed resets diagnostics for closed parent and child buffers"] = function()
+  local result = child.lua([[
+    local agents = require("hive.agents")
+    local hierarchy = require("hive.agents.hierarchy")
+    agents._setup_chat_events()
+
+    local parent_buf = vim.api.nvim_create_buf(false, true)
+    local child_buf = vim.api.nvim_create_buf(false, true)
+    local ns = vim.api.nvim_create_namespace("test_chat_close_diag")
+
+    vim.diagnostic.set(ns, parent_buf, { { lnum = 0, col = 0, message = "parent stale diag" } })
+    vim.diagnostic.set(ns, child_buf, { { lnum = 0, col = 0, message = "child stale diag" } })
+
+    hierarchy.create_session({ bufnr = parent_buf, agent_name = "build" })
+    hierarchy.create_session({ bufnr = child_buf, parent_bufnr = parent_buf, agent_name = "explore" })
+
+    package.loaded["codecompanion"] = {
+      buf_get_chat = function(b)
+        if b == child_buf then
+          return {
+            bufnr = child_buf,
+            close = function()
+              -- Simulate Chat:close() deleting buffer while nested inside a User autocmd
+              local aug = vim.api.nvim_create_augroup("TestChildCloseWrap", { clear = true })
+              vim.api.nvim_create_autocmd("User", {
+                group = aug,
+                pattern = "TestChildCloseInner",
+                callback = function()
+                  if vim.api.nvim_buf_is_valid(child_buf) then
+                    vim.api.nvim_buf_delete(child_buf, { force = true })
+                  end
+                end,
+              })
+              vim.api.nvim_exec_autocmds("User", { pattern = "TestChildCloseInner" })
+              pcall(vim.api.nvim_del_augroup_by_id, aug)
+            end,
+          }
+        end
+        return nil
+      end,
+    }
+
+    -- Simulate parent close firing CodeCompanionChatClosed + nvim_buf_delete inside a non-nested autocmd
+    local aug = vim.api.nvim_create_augroup("TestParentCloseWrap", { clear = true })
+    vim.api.nvim_create_autocmd("User", {
+      group = aug,
+      pattern = "TestParentCloseOuter",
+      callback = function()
+        vim.api.nvim_exec_autocmds("User", {
+          pattern = "CodeCompanionChatClosed",
+          data = { bufnr = parent_buf },
+        })
+        if vim.api.nvim_buf_is_valid(parent_buf) then
+          vim.api.nvim_buf_delete(parent_buf, { force = true })
+        end
+      end,
+    })
+    vim.api.nvim_exec_autocmds("User", { pattern = "TestParentCloseOuter" })
+    pcall(vim.api.nvim_del_augroup_by_id, aug)
+
+    -- Wait for vim.schedule(close_children_recursive) to run
+    vim.wait(1000, function()
+      return not vim.api.nvim_buf_is_valid(child_buf)
+    end)
+
+    local remaining = vim.diagnostic.get()
+    return {
+      parent_valid = vim.api.nvim_buf_is_valid(parent_buf),
+      child_valid = vim.api.nvim_buf_is_valid(child_buf),
+      diag_count = #remaining,
+    }
+  ]])
+
+  expect.equality(result.parent_valid, false)
+  expect.equality(result.child_valid, false)
+  expect.equality(result.diag_count, 0)
+end
+
 return T

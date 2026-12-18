@@ -732,4 +732,129 @@ T["hub"]["renders selectable pending blueprint row, opens approval UI on <CR>, a
   expect.equality(res.text_zero:find("awaiting approval", 1, true) == nil, true)
 end
 
+T["hub"]["renders tool approval on children and parents, sorts awaiting first, shows folded badge, and updates on events"] = function()
+  local parent = mkbuf("codecompanion")
+  local c_run = mkbuf("codecompanion")
+  local c_wait_named = mkbuf("codecompanion")
+  local c_wait_nil = mkbuf("codecompanion")
+
+  child.lua(string.format("_G.codecompanion_buffers = { %d }", parent))
+  mk_session({ bufnr = parent, agent_name = "Build", agent_type = "agent" })
+  mk_session({ bufnr = c_run, parent_bufnr = parent, agent_name = "Alpha", description = "Normal running" })
+  mk_session({ bufnr = c_wait_named, parent_bufnr = parent, agent_name = "Beta", description = "Needs cmd approval" })
+  mk_session({ bufnr = c_wait_nil, parent_bufnr = parent, agent_name = "Gamma", description = "Needs diff approval" })
+
+  child.lua(string.format(
+    [[
+      local h = require("hive.agents.hierarchy")
+      h.set_status(%d, "running")
+      h.set_status(%d, "running")
+      h.set_status(%d, "running")
+      h.set_awaiting_approval(%d, "run_command")
+      h.set_awaiting_approval(%d, nil)
+    ]],
+    c_run,
+    c_wait_named,
+    c_wait_nil,
+    c_wait_named,
+    c_wait_nil
+  ))
+
+  expect.equality(true, open_hub(), "hub buffer must exist")
+  child.lua(string.format("_G.codecompanion_buffers = { %d }", parent))
+  hub_refresh()
+
+  local lines = hub_lines()
+  local joined = join(lines)
+  local pos_alpha = joined:find("Alpha", 1, true)
+  local pos_beta = joined:find("Beta", 1, true)
+  local pos_gamma = joined:find("Gamma", 1, true)
+  local _, s_beta = child_status(lines, "Beta")
+  local _, s_gamma = child_status(lines, "Gamma")
+
+  -- Check DiagnosticWarn highlight on Beta's approval status line
+  local beta_has_warn_hl = child.lua_get([[
+    (function()
+      local inst = require("hive.agent_manager")._get_instance()
+      local lines = vim.api.nvim_buf_get_lines(inst.bufnr, 0, -1, false)
+      for i, l in ipairs(lines) do
+        if l:find("⚠ Approval: run_command", 1, true) then
+          local marks = vim.api.nvim_buf_get_extmarks(inst.bufnr, inst.ns_id, { i - 1, 0 }, { i - 1, -1 }, { details = true })
+          for _, m in ipairs(marks) do
+            if m[4] and m[4].hl_group == "DiagnosticWarn" then return true end
+          end
+        end
+      end
+      return false
+    end)()
+  ]])
+
+  -- Check folded summary includes approval count
+  local folded_text = child.lua_get(string.format(
+    [[
+      (function()
+        local inst = require("hive.agent_manager")._get_instance()
+        inst.folded[%d] = true
+        inst:_render()
+        return table.concat(vim.api.nvim_buf_get_lines(inst.bufnr, 0, -1, false), "\n")
+      end)()
+    ]],
+    parent
+  ))
+
+  -- Check idle parent with own awaiting_approval renders approval line + event-driven re-render
+  local parent_event_res = child.lua_get(string.format(
+    [[
+      (function()
+        local inst = require("hive.agent_manager")._get_instance()
+        local h = require("hive.agents.hierarchy")
+        inst.folded[%d] = false
+        inst:_stop_timer()
+        h.set_awaiting_approval(%d, "edit_file")
+        vim.api.nvim_exec_autocmds("User", {
+          pattern = "CodeCompanionToolApprovalRequested",
+          data = { bufnr = %d, name = "edit_file" },
+        })
+        local deadline = vim.uv.now() + 2000
+        local with_parent = ""
+        while vim.uv.now() < deadline do
+          with_parent = table.concat(vim.api.nvim_buf_get_lines(inst.bufnr, 0, -1, false), "\n")
+          if with_parent:find("⚠ Approval: edit_file", 1, true) then break end
+          vim.wait(30)
+        end
+        h.clear_awaiting_approval(%d)
+        vim.api.nvim_exec_autocmds("User", {
+          pattern = "CodeCompanionToolApprovalFinished",
+          data = { bufnr = %d, choice = "Accept" },
+        })
+        deadline = vim.uv.now() + 2000
+        local after_fin = ""
+        while vim.uv.now() < deadline do
+          after_fin = table.concat(vim.api.nvim_buf_get_lines(inst.bufnr, 0, -1, false), "\n")
+          if not after_fin:find("⚠ Approval: edit_file", 1, true) then break end
+          vim.wait(30)
+        end
+        return {
+          has_parent_approval = with_parent:find("⚠ Approval: edit_file", 1, true) ~= nil,
+          cleared_after_fin = after_fin:find("⚠ Approval: edit_file", 1, true) == nil,
+        }
+      end)()
+    ]],
+    parent,
+    parent,
+    parent,
+    parent,
+    parent
+  ))
+
+  expect.equality(s_beta ~= nil and s_beta:find("⚠ Approval: run_command", 1, true) ~= nil, true)
+  expect.equality(s_gamma ~= nil and s_gamma:find("⚠ Approval required", 1, true) ~= nil, true)
+  expect.equality(s_gamma ~= nil and s_gamma:find("nil", 1, true) == nil, true)
+  expect.equality(pos_beta < pos_alpha and pos_gamma < pos_alpha, true)
+  expect.equality(beta_has_warn_hl, true)
+  expect.equality(folded_text:find("▸ 3 subagent(s) folded · ⚠ 2 approval", 1, true) ~= nil, true)
+  expect.equality(parent_event_res.has_parent_approval, true)
+  expect.equality(parent_event_res.cleared_after_fin, true)
+end
+
 return T

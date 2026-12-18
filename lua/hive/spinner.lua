@@ -62,6 +62,7 @@ local CONSTANTS = {
 
   HIGHLIGHT_LINKS = {
     SpinnerActive = "DiagnosticInfo",
+    SpinnerApproval = "DiagnosticWarn",
     SpinnerDim = "Comment",
     SpinnerSuccess = "DiagnosticOk",
     SpinnerError = "DiagnosticError",
@@ -249,7 +250,9 @@ end
 ---@param parent table
 ---@return table[]
 function Spinner:_build_winbar_indicator_chunks(parent)
-  if parent.status == "completed" then
+  if parent.awaiting_approval then
+    return { { "⚠", "SpinnerApproval" } }
+  elseif parent.status == "completed" then
     return { { "✓", "SpinnerSuccess" } }
   elseif parent.status == "error" then
     return { { "✗", "SpinnerError" } }
@@ -364,19 +367,55 @@ function Spinner:_is_chat_tool_event(args)
   return ft == "codecompanion"
 end
 
+local function _get_hierarchy_awaiting_children(parent_bufnr)
+  local ok_h, hierarchy = pcall(require, "hive.agents.hierarchy")
+  if not ok_h or not hierarchy or type(hierarchy.get_awaiting_approval_children) ~= "function" then return {} end
+  return hierarchy.get_awaiting_approval_children(parent_bufnr)
+end
+
+local function _parent_has_awaiting_subagent(parent, bufnr)
+  if parent and parent.subagents then
+    for _, info in pairs(parent.subagents) do
+      if info and info.awaiting_approval then return true end
+    end
+  end
+  return bufnr ~= nil and #_get_hierarchy_awaiting_children(bufnr) > 0
+end
+
+local function _parent_is_visible(parent, bufnr)
+  if not parent then return false end
+  return parent.status ~= "idle"
+    or parent.awaiting_approval ~= nil
+    or _parent_has_awaiting_subagent(parent, bufnr)
+end
+
 function Spinner:_get_active_parent(view)
+  local parents = view and view.parents or {}
   local focused = self:_get_focused_parent_bufnr()
-  if focused and view.parents[focused] and view.parents[focused].status ~= "idle" then
-    return view.parents[focused], focused
+  if focused and _parent_is_visible(parents[focused], focused) then
+    return parents[focused], focused
   end
 
-  if view.active_parent_bufnr and view.parents[view.active_parent_bufnr] then
-    local active = view.parents[view.active_parent_bufnr]
-    if active.status ~= "idle" then return active, view.active_parent_bufnr end
+  if view and view.active_parent_bufnr and _parent_is_visible(parents[view.active_parent_bufnr], view.active_parent_bufnr) then
+    return parents[view.active_parent_bufnr], view.active_parent_bufnr
   end
 
-  for bufnr, parent in pairs(view.parents) do
-    if parent.status ~= "idle" then return parent, bufnr end
+  for bufnr, parent in pairs(parents) do
+    if _parent_is_visible(parent, bufnr) then return parent, bufnr end
+  end
+
+  -- Under async_delivery, a parent may not have a state.parents entry yet/anymore
+  -- while a durable hierarchy child is awaiting approval.
+  local ok_h, hierarchy = pcall(require, "hive.agents.hierarchy")
+  if ok_h and hierarchy and type(hierarchy._sessions) == "table" then
+    for _, session in pairs(hierarchy._sessions) do
+      if session and session.parent_bufnr and session.awaiting_approval and api.nvim_buf_is_valid(session.bufnr) then
+        local pbuf = type(hierarchy.get_root) == "function" and hierarchy.get_root(session.bufnr) or session.parent_bufnr
+        if pbuf and pbuf ~= session.bufnr and api.nvim_buf_is_valid(pbuf) then
+          return parents[pbuf] or { bufnr = pbuf, status = "idle", subagents = {} }, pbuf
+        end
+      end
+    end
   end
 
   return nil, nil
@@ -392,7 +431,13 @@ function Spinner:_build_status_line(parent, active_parent_count, bufnr)
   local chunks = {}
   local chat_label = ""
 
-  if parent.status == "sending" then
+  if parent.awaiting_approval then
+    local tool = parent.awaiting_approval.tool
+    local label = (type(tool) == "string" and tool ~= "") and ("⚠ Approval: " .. tool) or "⚠ Approval required"
+    table.insert(chunks, { label .. chat_label, "SpinnerApproval" })
+  elseif parent.status == "idle" and _parent_has_awaiting_subagent(parent, bufnr) then
+    table.insert(chunks, { "Waiting for approval" .. chat_label, "SpinnerApproval" })
+  elseif parent.status == "sending" then
     table.insert(chunks, { CONSTANTS.STATUS.SENDING .. chat_label .. " ", "SpinnerActive" })
     table.insert(chunks, { spinner_char, "SpinnerActive" })
   elseif parent.status == "streaming" then
@@ -452,6 +497,16 @@ function Spinner:_build_subagent_line(info)
   local prefix = { "↳ ", "SpinnerConnector" }
 
   local chunks = { prefix }
+  if info.awaiting_approval then
+    local tool = info.awaiting_approval.tool
+    local approval_label = (type(tool) == "string" and tool ~= "") and ("⚠ approval: " .. tool) or "⚠ approval"
+    table.insert(chunks, { name .. " ", "SpinnerSubagent" })
+    table.insert(chunks, { approval_label, "SpinnerApproval" })
+    if calls_str then table.insert(chunks, { " " .. calls_str, "SpinnerLabel" }) end
+    if time_str then table.insert(chunks, { " " .. time_str, "SpinnerLabel" }) end
+    return chunks
+  end
+
   if info.status == "running" then
     table.insert(chunks, { name .. " ", "SpinnerSubagent" })
     table.insert(chunks, { self:_get_subagent_spinner_char(), "SpinnerSubagent" })
@@ -481,11 +536,14 @@ function Spinner:_build_compact_subagents_line(subagents)
   local sub_spinner = self:_get_subagent_spinner_char()
   local total = vim.tbl_count(subagents)
   local running = 0
+  local awaiting = 0
   local completed = 0
   local failed = 0
 
   for _, info in pairs(subagents) do
-    if info.status == "running" then
+    if info.awaiting_approval then
+      awaiting = awaiting + 1
+    elseif info.status == "running" then
       running = running + 1
     elseif info.status == "completed" then
       completed = completed + 1
@@ -498,6 +556,10 @@ function Spinner:_build_compact_subagents_line(subagents)
   table.insert(chunks, { "Subagents: " .. total .. " ", "SpinnerSubagent" })
   table.insert(chunks, { string.format("%d ", running), "SpinnerLabel" })
   table.insert(chunks, { sub_spinner, "SpinnerSubagent" })
+  if awaiting > 0 then
+    table.insert(chunks, { "  " .. awaiting .. " ", "SpinnerLabel" })
+    table.insert(chunks, { "⚠", "SpinnerApproval" })
+  end
   if completed > 0 then
     table.insert(chunks, { "  " .. completed .. " ", "SpinnerLabel" })
     table.insert(chunks, { "✓", "SpinnerSuccess" })
@@ -510,22 +572,59 @@ function Spinner:_build_compact_subagents_line(subagents)
   return chunks
 end
 
-function Spinner:_build_subagent_lines(subagents)
+function Spinner:_build_subagent_lines(subagents, parent_bufnr)
   if not self.config.display.show_subagents then return {} end
 
+  local merged = {}
+  for child_bufnr, info in pairs(subagents or {}) do
+    merged[child_bufnr] = info
+  end
+  if parent_bufnr then
+    for _, session in ipairs(_get_hierarchy_awaiting_children(parent_bufnr)) do
+      local existing = merged[session.bufnr]
+      if existing then
+        if not existing.awaiting_approval then
+          existing = vim.deepcopy(existing)
+          existing.awaiting_approval = session.awaiting_approval
+          merged[session.bufnr] = existing
+        end
+      else
+        merged[session.bufnr] = {
+          child_bufnr = session.bufnr,
+          agent_name = session.agent_name or "Unknown",
+          agent_type = session.agent_type or "task",
+          status = session.status or "running",
+          tool_count = session.tool_count or 0,
+          start_time = (session.awaiting_approval and session.awaiting_approval.since) or uv.now(),
+          awaiting_approval = session.awaiting_approval,
+        }
+      end
+    end
+  end
+
   local visible = {}
-  for _, info in pairs(subagents or {}) do
+  for _, info in pairs(merged) do
     table.insert(visible, info)
   end
   if #visible == 0 then return {} end
 
   table.sort(visible, function(a, b)
+    local a_wait = a.awaiting_approval ~= nil
+    local b_wait = b.awaiting_approval ~= nil
+    if a_wait and not b_wait then return true end
+    if not a_wait and b_wait then return false end
     if a.status == "running" and b.status ~= "running" then return true end
     if a.status ~= "running" and b.status == "running" then return false end
     return (a.agent_name or "") < (b.agent_name or "")
   end)
 
-  if #visible >= 3 then return { self:_build_compact_subagents_line(subagents) } end
+  if #visible >= 3 then
+    local lines = { self:_build_compact_subagents_line(merged) }
+    for _, info in ipairs(visible) do
+      if info.awaiting_approval then table.insert(lines, self:_build_subagent_line(info)) end
+    end
+    return lines
+  end
 
   local lines = {}
   for _, info in ipairs(visible) do
@@ -569,15 +668,12 @@ function Spinner:_build_inline_adapter_line(inline)
   return self:_build_metadata_chunks(inline, { format = "model_adapter" })
 end
 
-function Spinner:_build_display_lines()
-  local manager = state.instance()
-  if not manager then return {} end
-  local view = manager:get_view()
-  local parent_view = manager:get_parent_view()
+function Spinner:_build_lines(view, parent_view)
+  parent_view = parent_view or view
   local active_parent, active_bufnr = self:_get_active_parent(parent_view)
 
   local lines = {}
-  local inline = view.inline or {}
+  local inline = (view and view.inline) or {}
   if inline.active then
     local inline_adapter_line = self:_build_inline_adapter_line(inline)
     if inline_adapter_line then table.insert(lines, inline_adapter_line) end
@@ -592,8 +688,8 @@ function Spinner:_build_display_lines()
   end
 
   local active_parent_count = 0
-  for _, parent in pairs(parent_view.parents) do
-    if parent.status ~= "idle" then active_parent_count = active_parent_count + 1 end
+  for pbuf, parent in pairs(parent_view.parents or {}) do
+    if _parent_is_visible(parent, pbuf) then active_parent_count = active_parent_count + 1 end
   end
 
   local adapter_line = self:_build_adapter_line(active_parent)
@@ -606,7 +702,7 @@ function Spinner:_build_display_lines()
     table.insert(lines, { { "Parents: " .. active_parent_count .. " active", "SpinnerDim" } })
   end
 
-  local subagent_lines = self:_build_subagent_lines(active_parent.subagents)
+  local subagent_lines = self:_build_subagent_lines(active_parent.subagents, active_bufnr)
   for _, line in ipairs(subagent_lines) do
     table.insert(lines, line)
   end
@@ -616,6 +712,14 @@ function Spinner:_build_display_lines()
   end
 
   return lines
+end
+
+function Spinner:_build_display_lines()
+  local manager = state.instance()
+  if not manager then return {} end
+  local view = manager:get_view()
+  local parent_view = manager:get_parent_view()
+  return self:_build_lines(view, parent_view)
 end
 
 ---@param bufnr number
@@ -628,7 +732,7 @@ function Spinner:build_winbar_segment(bufnr)
 
   local view = manager:get_parent_view()
   local parent = view.parents and view.parents[bufnr]
-  if not parent or parent.status == "idle" then return nil end
+  if not _parent_is_visible(parent, bufnr) then return nil end
 
   local metadata = self:_build_metadata_chunks(parent, {
     format = self.config.winbar and self.config.winbar.format or DEFAULT_CONFIG.winbar.format,
@@ -802,8 +906,12 @@ function Spinner:_needs_animation(view)
   local inline = view.inline or {}
   if inline.active and inline.status == "sending" then return true end
 
-  local active_parent = self:_get_active_parent(view)
+  local active_parent, active_bufnr = self:_get_active_parent(view)
   if not active_parent then return false end
+
+  if active_parent.awaiting_approval ~= nil or _parent_has_awaiting_subagent(active_parent, active_bufnr) then
+    return true
+  end
 
   return active_parent.status ~= "idle"
     and active_parent.status ~= "completed"
@@ -1133,12 +1241,14 @@ function M.setup(user_config)
     end,
   })
 
-  -- Subagent events and InlineFinished (redundant safety cleanup)
+  -- Subagent events, tool approval events, and InlineFinished (redundant safety cleanup)
   api.nvim_create_autocmd("User", {
     pattern = {
       "HiveSubagentStarted",
       "HiveSubagentProgress",
       "HiveSubagentCompleted",
+      "CodeCompanionToolApprovalRequested",
+      "CodeCompanionToolApprovalFinished",
       "CodeCompanionInlineFinished",
     },
     group = group,
@@ -1149,6 +1259,16 @@ function M.setup(user_config)
         -- with interaction="inline", but InlineFinished ensures cleanup if missed
         manager:on_inline_finished()
         debug("event: CodeCompanionInlineFinished -> on_inline_finished()")
+      elseif args.match == "CodeCompanionToolApprovalRequested" then
+        local b = args.data and args.data.bufnr
+        if b and type(manager.on_tool_approval_requested) == "function" then
+          manager:on_tool_approval_requested(b, args.data and args.data.name)
+        end
+      elseif args.match == "CodeCompanionToolApprovalFinished" then
+        local b = args.data and args.data.bufnr
+        if b and type(manager.on_tool_approval_finished) == "function" then
+          manager:on_tool_approval_finished(b)
+        end
       elseif args.match == "HiveSubagentStarted" then
         manager:on_subagent_started(
           args.data and args.data.parent_bufnr,
@@ -1237,6 +1357,11 @@ end
 function M.get_winbar_segment(bufnr)
   if not _spinner_instance then return nil end
   return _spinner_instance:build_winbar_segment(bufnr)
+end
+
+-- Test hook: expose active spinner instance (mirrors agent_manager._get_instance)
+function M._get_instance()
+  return _spinner_instance
 end
 
 return M
