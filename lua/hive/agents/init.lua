@@ -141,6 +141,7 @@ local function close_children_recursive(child_bufnrs)
 
     if session and #session.children > 0 then close_children_recursive(vim.deepcopy(session.children)) end
 
+    pcall(vim.diagnostic.reset, nil, child_bufnr)
     if ok then
       local chat_ok, chat = pcall(codecompanion.buf_get_chat, child_bufnr)
       if chat_ok and chat then
@@ -194,6 +195,7 @@ function M._setup_chat_events()
 
         M._chat_agents[bufnr] = nil
         hierarchy.remove(bufnr)
+        pcall(vim.diagnostic.reset, nil, bufnr)
 
         if #children_to_close > 0 then
           vim.schedule(function()

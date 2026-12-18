@@ -274,4 +274,33 @@ T["team teardown"]["on_timeout after firing leaves no live timer"] = function()
   child.lua([[ _G.cleanup_teardown_fixtures() ]])
 end
 
+T["team teardown"]["teardown inside non-nested User autocmd leaves no stale diagnostics"] = function()
+  local result = child.lua([[
+    local teammate = _G.make_teardown_teammate()
+    local bufnr = _G.teardown_bufnr
+    local ns = vim.api.nvim_create_namespace("test_teardown_diag")
+    vim.diagnostic.set(ns, bufnr, { { lnum = 0, col = 0, message = "stale diag" } })
+
+    local aug = vim.api.nvim_create_augroup("TestNonNestedTeardown", { clear = true })
+    vim.api.nvim_create_autocmd("User", {
+      group = aug,
+      pattern = "TestTeardownInsideAutocmd",
+      callback = function()
+        teammate:teardown()
+      end,
+    })
+    vim.api.nvim_exec_autocmds("User", { pattern = "TestTeardownInsideAutocmd" })
+    pcall(vim.api.nvim_del_augroup_by_id, aug)
+
+    local remaining = vim.diagnostic.get()
+    return {
+      buf_valid = vim.api.nvim_buf_is_valid(bufnr),
+      diag_count = #remaining,
+    }
+  ]])
+
+  expect.equality(result.buf_valid, false)
+  expect.equality(result.diag_count, 0)
+end
+
 return T

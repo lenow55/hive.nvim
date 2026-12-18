@@ -1328,7 +1328,10 @@ function TeammateRuntime:teardown()
   pcall(subagent.lifecycle.cleanup_listeners, self.aug)
   self.aug = nil
   self:_stop_grace_timer()
-  if self.bufnr and api.nvim_buf_is_valid(self.bufnr) then pcall(api.nvim_buf_delete, self.bufnr, { force = true }) end
+  if self.bufnr then
+    pcall(vim.diagnostic.reset, nil, self.bufnr)
+    if api.nvim_buf_is_valid(self.bufnr) then pcall(api.nvim_buf_delete, self.bufnr, { force = true }) end
+  end
 end
 
 function TeammateRuntime:on_stopped()
