@@ -145,7 +145,7 @@ function M.get_adapter_params(args)
     vim.schedule(function()
       notify(
         fmt(
-          "⚠️ Subagent %s expensive model: %s/%s\nAdjust per-agent models in the Hive agent picker (gm)",
+          "⚠️ Subagent %s expensive model: %s/%s\nAdjust per-agent models in the Hive agent picker (]m / :HiveAgents)",
           verb,
           resolved.adapter,
           resolved.model or "default"

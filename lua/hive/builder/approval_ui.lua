@@ -346,22 +346,15 @@ local function open_snacks_skills_picker(snacks, pending, draft, state, on_done)
     end,
   }
 
-  local list_keys = {
-    ["<Space>"] = { "toggle_skill", desc = "Toggle skill" },
-    ["<Tab>"] = { "select_and_next", desc = "Select skill for multi-toggle" },
-    ["<CR>"] = { "done", desc = "Apply skills and return" },
-    ["a"] = { "done", desc = "Apply skills and return" },
-    ["q"] = { "done", desc = "Return to blueprint" },
-    ["<Esc>"] = { "done", desc = "Return to blueprint" },
-  }
-
-  local input_keys = {
-    ["<CR>"] = { "done", mode = { "n", "i" }, desc = "Apply skills and return" },
-    ["<Esc>"] = { "done", mode = { "n" }, desc = "Return to blueprint" },
-  }
+  local skills_keys = require("hive.picker_keys").resolve("skills_picker")
+  local list_keys = skills_keys.list_keys
+  local input_keys = skills_keys.input_keys
+  local skills_title = skills_keys.hints ~= ""
+    and fmt("Skills for %s — %s (auto-checks load_skill_file)", draft.name, skills_keys.hints)
+    or fmt("Skills for %s (auto-checks load_skill_file)", draft.name)
 
   snacks.picker.pick({
-    title = fmt("Skills for %s — <Space> toggle | <CR>/q back (auto-checks load_skill_file)", draft.name),
+    title = skills_title,
     focus = "list",
     finder = build_skill_items,
     format = function(item)
@@ -409,13 +402,15 @@ local function open_snacks_review(chat, snacks, pending, draft, state, queue_tot
   name_width = math.min(name_width, 28)
 
   local model_label = format_model_display(draft.model_spec, draft.resolved_model)
-  local title = fmt(
-    "[1/%d] Approve Blueprint: %s (base: %s · %s) — <Space> toggle | s skills | m model | a/<CR> approve | x reject | q defer",
+  local review_keys = require("hive.picker_keys").resolve("blueprint_review")
+  local title_base = fmt(
+    "[1/%d] Approve Blueprint: %s (base: %s · %s)",
     queue_total,
     draft.name,
     draft.base_preset,
     model_label
   )
+  local title = review_keys.hints ~= "" and fmt("%s — %s", title_base, review_keys.hints) or title_base
 
   local actions = {
     toggle_tool = function(picker, item)
@@ -485,27 +480,8 @@ local function open_snacks_review(chat, snacks, pending, draft, state, queue_tot
     end,
   }
 
-  local list_keys = {
-    ["<Space>"] = { "toggle_tool", desc = "Toggle tool/group" },
-    ["<Tab>"] = { "select_and_next", desc = "Select item for multi-toggle" },
-    ["s"] = { "toggle_skills", desc = "Toggle skills" },
-    ["m"] = { "override_model", desc = "Override model / reasoning" },
-    ["<CR>"] = { "approve", desc = "Approve & freeze blueprint" },
-    ["a"] = { "approve", desc = "Approve & freeze blueprint" },
-    ["x"] = { "reject", desc = "Reject blueprint" },
-    ["R"] = { "reject", desc = "Reject blueprint" },
-    ["q"] = { "defer", desc = "Defer (decide later)" },
-    ["<Esc>"] = { "defer", desc = "Defer (decide later)" },
-  }
-
-  local input_keys = {
-    ["<CR>"] = { "approve", mode = { "n", "i" }, desc = "Approve & freeze blueprint" },
-    ["<M-a>"] = { "approve", mode = { "n", "i" }, desc = "Approve & freeze blueprint" },
-    ["<M-s>"] = { "toggle_skills", mode = { "n", "i" }, desc = "Toggle skills" },
-    ["<M-m>"] = { "override_model", mode = { "n", "i" }, desc = "Override model / reasoning" },
-    ["<M-x>"] = { "reject", mode = { "n", "i" }, desc = "Reject blueprint" },
-    ["<Esc>"] = { "defer", mode = { "n" }, desc = "Defer (decide later)" },
-  }
+  local list_keys = review_keys.list_keys
+  local input_keys = review_keys.input_keys
 
   snacks.picker.pick({
     title = title,

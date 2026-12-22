@@ -79,6 +79,13 @@ local function _collect_keymaps()
     return (a.keys[1] or "") < (b.keys[1] or "")
   end)
 
+  local ok_pk, picker_keys = pcall(require, "hive.picker_keys")
+  if ok_pk and type(picker_keys.get_help_entries) == "function" then
+    for _, pe in ipairs(picker_keys.get_help_entries()) do
+      table.insert(entries, pe)
+    end
+  end
+
   return entries
 end
 
