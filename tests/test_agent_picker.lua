@@ -532,4 +532,283 @@ T["picker"]["selecting an ACP adapter in _pick_model_spec does not crash on miss
   expect.equality(facts.chosen, { adapter = "claude_code" })
 end
 
+T["picker"]["subagent_model default omits gm and respects prefix; setup registers :HiveAgents"] = function()
+  local facts = child.lua([[
+    local hive_config = require("hive.config")
+    hive_config.setup({})
+    local default_modes = hive_config.keymap_modes("subagent_model")
+
+    hive_config.setup({ agents = { keymap = { prefix = "[" } } })
+    local prefixed_modes = hive_config.keymap_modes("subagent_model")
+
+    -- Reset back to defaults and test :HiveAgents command
+    hive_config.setup({})
+    package.loaded["codecompanion.config"] = {
+      interactions = { chat = { keymaps = {} } },
+    }
+    local chat = _G.make_chat(77, "openai", "gpt-5")
+    local opened_chat = nil
+    package.loaded["codecompanion"] = {
+      buf_get_chat = function(b)
+        if b == 77 then return chat end
+        return nil
+      end,
+      last_chat = function()
+        return chat
+      end,
+    }
+
+    local picker_mod = require("hive.tools.subagent.model_picker")
+    picker_mod.setup()
+    local orig_open = picker_mod.open
+    picker_mod.open = function(c)
+      opened_chat = c
+    end
+    vim.cmd("HiveAgents")
+    picker_mod.open = orig_open
+
+    return {
+      default_modes = default_modes,
+      prefixed_modes = prefixed_modes,
+      has_cmd = vim.api.nvim_get_commands({}).HiveAgents ~= nil,
+      opened_bufnr = opened_chat and opened_chat.bufnr or nil,
+    }
+  ]])
+
+  expect.equality(facts.default_modes, { n = "]m" })
+  expect.equality(facts.prefixed_modes, { n = "[m" })
+  expect.equality(facts.has_cmd, true)
+  expect.equality(facts.opened_bufnr, 77)
+end
+
+T["picker"]["default model_picker keys avoid Alt collisions and support user config overrides and dynamic title"] = function()
+  local facts = child.lua([[
+    local hive_config = require("hive.config")
+    local picker_mod = require("hive.tools.subagent.model_picker")
+
+    local captured = nil
+    package.loaded["snacks"] = {
+      picker = {
+        util = { align = function(s, w) return s .. string.rep(" ", math.max(0, w - #s)) end },
+        pick = function(opts)
+          captured = opts
+          return { refresh = function() end, close = function() end }
+        end,
+      },
+    }
+
+    local chat = _G.make_chat(58, "openai", "gpt-5")
+
+    -- 1. Defaults: no <M-m>/<M-p>/<M-a>/<M-x>/<M-r> collisions
+    hive_config.setup({})
+    picker_mod.open(chat)
+    local def_list = captured.win.list.keys
+    local def_input = captured.win.input.keys
+    local def_title = captured.title
+
+    -- 2. Custom user overrides: string shorthand, { list, input }, false disable, and raw win override
+    hive_config.setup({
+      agents = {
+        picker = {
+          model_picker = {
+            keys = {
+              set_model = "e",
+              all_to_chat_model = { list = "c", input = "<C-p>" },
+              reset_chat = false,
+            },
+            win = {
+              list = { keys = { ["<M-p>"] = false } },
+            },
+          },
+        },
+      },
+    })
+    picker_mod.open(chat)
+    local custom_list = captured.win.list.keys
+    local custom_input = captured.win.input.keys
+    local custom_title = captured.title
+
+    return {
+      def_has_alt_m_list = def_list["<M-m>"] ~= nil,
+      def_has_alt_p_list = def_list["<M-p>"] ~= nil,
+      def_has_alt_m_input = def_input["<M-m>"] ~= nil,
+      def_has_alt_p_input = def_input["<M-p>"] ~= nil,
+      def_has_m = def_list["m"] ~= nil,
+      def_has_cr_input = def_input["<CR>"] ~= nil,
+      def_title = def_title,
+      custom_has_old_m = custom_list["m"] ~= nil,
+      custom_has_e = custom_list["e"] and custom_list["e"][1] or nil,
+      custom_has_c = custom_list["c"] and custom_list["c"][1] or nil,
+      custom_has_cp_input = custom_input["<C-p>"] and custom_input["<C-p>"][1] or nil,
+      custom_has_r = custom_list["r"] ~= nil,
+      custom_raw_mp = custom_list["<M-p>"],
+      custom_title = custom_title,
+    }
+  ]])
+
+  expect.equality(facts.def_has_alt_m_list, false)
+  expect.equality(facts.def_has_alt_p_list, false)
+  expect.equality(facts.def_has_alt_m_input, false)
+  expect.equality(facts.def_has_alt_p_input, false)
+  expect.equality(facts.def_has_m, true)
+  expect.equality(facts.def_has_cr_input, true)
+  expect.equality(facts.def_title:find("m model", 1, true) ~= nil, true)
+  expect.equality(facts.custom_has_old_m, false)
+  expect.equality(facts.custom_has_e, "set_model")
+  expect.equality(facts.custom_has_c, "all_to_chat_model")
+  expect.equality(facts.custom_has_cp_input, "all_to_chat_model")
+  expect.equality(facts.custom_has_r, false)
+  expect.equality(facts.custom_raw_mp, false)
+  expect.equality(facts.custom_title:find("e model", 1, true) ~= nil, true)
+  expect.equality(facts.custom_title:find("c all→chat", 1, true) ~= nil, true)
+  expect.equality(facts.custom_title:find("reset", 1, true), nil)
+end
+
+T["picker"]["approval_ui blueprint_review and skills_picker support configurable keys and dynamic titles"] = function()
+  local facts = child.lua([[
+    local hive_config = require("hive.config")
+    local catalog = require("hive.builder.catalog")
+    local blueprints = require("hive.builder.blueprints")
+    local approval_ui = require("hive.builder.approval_ui")
+    blueprints.clear_all()
+
+    local picks = {}
+    package.loaded["snacks"] = {
+      picker = {
+        util = { align = function(s, w) return s .. string.rep(" ", math.max(0, w - #s)) end },
+        pick = function(opts)
+          local mp = {
+            selected = function() return {} end,
+            current = function() return nil end,
+            refresh = function() end,
+            close = function() end,
+          }
+          table.insert(picks, { opts = opts, picker = mp })
+          return mp
+        end,
+      },
+    }
+
+    local chat_buf = vim.api.nvim_create_buf(false, true)
+    local chat = _G.make_chat(chat_buf, "openai", "gpt-5")
+    chat.tools = {
+      refresh = function(self)
+        self.tools_config = {
+          read_file = { description = "Read a file" },
+          load_skill_file = { description = "Load skill file", visible = false },
+        }
+        return self
+      end,
+    }
+    local snap = catalog.build_snapshot(chat)
+    snap.skills = { { name = "tdd", description = "Test driven dev" } }
+    local ok_enq, enq_err = blueprints.enqueue_batch(chat, {
+      {
+        name = "pg_dev",
+        role = "DB Dev",
+        description = "Builds migrations",
+        base_preset = "implementer",
+        tools = { "read_file" },
+        skills = {},
+        system_prompt = "Write migrations.",
+      },
+    }, snap)
+    assert(ok_enq, "enqueue_batch failed: " .. tostring(enq_err))
+
+    hive_config.setup({
+      agents = {
+        picker = {
+          blueprint_review = {
+            keys = {
+              approve = { list = "y", input = "<C-y>" },
+              reject = false,
+            },
+          },
+          skills_picker = {
+            keys = {
+              toggle_skill = "t",
+            },
+          },
+        },
+      },
+    })
+
+    approval_ui.open(chat)
+    local bp = picks[#picks]
+    bp.opts.actions.toggle_skills(bp.picker)
+    local sk = picks[#picks]
+
+    return {
+      bp_list_y = bp.opts.win.list.keys["y"] and bp.opts.win.list.keys["y"][1] or nil,
+      bp_list_a = bp.opts.win.list.keys["a"] ~= nil,
+      bp_list_x = bp.opts.win.list.keys["x"] ~= nil,
+      bp_input_alt_a = bp.opts.win.input.keys["<M-a>"] ~= nil,
+      bp_input_cy = bp.opts.win.input.keys["<C-y>"] and bp.opts.win.input.keys["<C-y>"][1] or nil,
+      bp_title = bp.opts.title,
+      sk_list_t = sk.opts.win.list.keys["t"] and sk.opts.win.list.keys["t"][1] or nil,
+      sk_list_space = sk.opts.win.list.keys["<Space>"] ~= nil,
+      sk_title = sk.opts.title,
+    }
+  ]])
+
+  expect.equality(facts.bp_list_y, "approve")
+  expect.equality(facts.bp_list_a, false)
+  expect.equality(facts.bp_list_x, false)
+  expect.equality(facts.bp_input_alt_a, false)
+  expect.equality(facts.bp_input_cy, "approve")
+  expect.equality(facts.bp_title:find("y approve", 1, true) ~= nil, true)
+  expect.equality(facts.bp_title:find("reject", 1, true), nil)
+  expect.equality(facts.sk_list_t, "toggle_skill")
+  expect.equality(facts.sk_list_space, false)
+  expect.equality(facts.sk_title:find("t toggle", 1, true) ~= nil, true)
+end
+
+T["picker"]["keymap_help reflects configured picker keymaps"] = function()
+  local facts = child.lua([[
+    local hive_config = require("hive.config")
+    hive_config.setup({
+      agents = {
+        picker = {
+          model_picker = {
+            keys = {
+              set_model = "e",
+              reset_chat = false,
+            },
+          },
+        },
+      },
+    })
+
+    local cc_cfg = require("codecompanion.config")
+    cc_cfg.interactions = cc_cfg.interactions or {}
+    cc_cfg.interactions.shared = { editor_context = { opts = {} } }
+    cc_cfg.interactions.chat = cc_cfg.interactions.chat or {}
+    cc_cfg.interactions.chat.keymaps = cc_cfg.interactions.chat.keymaps or {}
+    cc_cfg.interactions.chat.keymaps.subagent_model = {
+      modes = { n = "]m" },
+      description = "[Agent] Configure subagents & models",
+    }
+
+    local help = require("hive.keymap_help")
+    help.open()
+    local lines = nil
+    for _, b in ipairs(vim.api.nvim_list_bufs()) do
+      if vim.api.nvim_buf_is_valid(b) and vim.bo[b].filetype == "codecompanion-keymap-help" then
+        lines = vim.api.nvim_buf_get_lines(b, 0, -1, false)
+      end
+    end
+    help.close()
+    local joined = table.concat(lines or {}, "\n")
+    return {
+      has_picker_group = joined:find("Picker: Agents", 1, true) ~= nil,
+      has_custom_e = joined:find("list:e", 1, true) ~= nil,
+      has_disabled_reset = joined:find("Reset all overrides", 1, true) ~= nil,
+    }
+  ]])
+
+  expect.equality(facts.has_picker_group, true)
+  expect.equality(facts.has_custom_e, true)
+  expect.equality(facts.has_disabled_reset, false)
+end
+
 return T

@@ -20,7 +20,7 @@ local function _default_keymaps(p)
     list_subagents   = { modes = { n = { p .. "S", p .. "l" } }, desc = "List subagents" },
     todo_viewer      = { modes = { n = p .. "T" }, desc               = "View task list" },
     todo_split       = { modes = { n = p .. "t" }, desc               = "Toggle split task list" },
-    subagent_model   = { modes = { n = { "gm",     p .. "m" } }, desc = "Configure subagents & models" },
+    subagent_model   = { modes = { n = p .. "m" }, desc               = "Configure subagents & models" },
     inherit_approval   = { modes = { n = { "gts" } }, desc             = "Toggle approval mode inheritance for subagents" },
     approve_blueprints = { modes = { n = p .. "c" },  desc             = "Review pending agent blueprints" },
     hive_keymap_help   = { modes = { n = p .. "?" },  desc             = "Hive keymap reference" },
@@ -45,6 +45,7 @@ end
 
 ---@class Hive.AgentsConfig
 ---@field keymap? table<string, Hive.KeymapEntry|string> Keymap configuration. Keys are keymap names, values are { modes, desc } entries. 'prefix' is a string.
+---@field picker? table<string, { keys?: table<string, string|string[]|boolean|{ list?: string|string[]|boolean, input?: string|string[]|boolean }>, win?: table }> Keymap configuration for Hive snacks.picker UIs (model_picker, blueprint_review, skills_picker).
 ---@field definitions? table<string, Hive.Agent> Custom agent definitions
 ---@field load_from_dir? string Directory to load agents from markdown files
 ---@field load_cwd_agents? boolean Load agents from .codecompanion/agents under current working directory
@@ -177,6 +178,47 @@ M.defaults = {
   agents = {
     keymap = _default_keymaps("]"),
 
+    -- Configurable keymaps for Hive snacks.picker UIs.
+    -- Each action accepts:
+    --   "k"                           -> list key only
+    --   { "k1", "k2" }                -> multiple list keys
+    --   { list = "k", input = "<C-k>" } -> list and/or input keys (use false to disable either)
+    --   false                         -> disable action keymap completely
+    -- Optional `win = { list = { keys = ... }, input = { keys = ... } }` merges raw snacks.picker overrides.
+    picker = {
+      model_picker = {
+        keys = {
+          toggle_agent = { list = { "<Space>", "<CR>" }, input = "<CR>" },
+          set_model = { list = "m" },
+          all_to_chat_model = { list = "p" },
+          set_model_for_all = { list = "M" },
+          clear_override = { list = "x" },
+          reset_chat = { list = "r" },
+        },
+        win = nil,
+      },
+      blueprint_review = {
+        keys = {
+          toggle_tool = { list = "<Space>" },
+          select_next = { list = "<Tab>" },
+          toggle_skills = { list = "s" },
+          override_model = { list = "m" },
+          approve = { list = { "<CR>", "a" }, input = "<CR>" },
+          reject = { list = { "x", "R" } },
+          defer = { list = { "q", "<Esc>" }, input = "<Esc>" },
+        },
+        win = nil,
+      },
+      skills_picker = {
+        keys = {
+          toggle_skill = { list = "<Space>" },
+          select_next = { list = "<Tab>" },
+          done = { list = { "<CR>", "a", "q", "<Esc>" }, input = { "<CR>", "<Esc>" } },
+        },
+        win = nil,
+      },
+    },
+
     -- Model for subagents/primary agents. Format: "adapter/model" or "adapter/provider/model"
     -- Examples:
     --   "openai/gpt-4o-mini"          -> adapter: openai, model: gpt-4o-mini
@@ -290,6 +332,16 @@ function M.keymap_modes(name)
   local km = M.config.agents and M.config.agents.keymap and M.config.agents.keymap[name]
   if type(km) == "table" and km.modes then return km.modes end
   return nil
+end
+
+---Get resolved picker configuration by name
+---@param name "model_picker"|"blueprint_review"|"skills_picker"
+---@return table|nil
+function M.picker_config(name)
+  local picker = M.config.agents and M.config.agents.picker
+  if type(picker) == "table" and picker[name] then return picker[name] end
+  local def_picker = M.defaults.agents and M.defaults.agents.picker
+  return def_picker and def_picker[name] or nil
 end
 
 return M

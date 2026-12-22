@@ -760,7 +760,7 @@ local function resolve_builder_name(parent_bufnr)
   if ok_ccfg and chat_config and type(chat_config.get_allowed_subagents) == "function" then
     local allowed_builder = chat_config.get_allowed_subagents(parent_bufnr, "builder")
     if #allowed_builder == 0 then
-      return nil, "Agent Builder (agent_builder) is disabled for this chat/agent. Enable it in the agent picker (gm)."
+      return nil, "Agent Builder (agent_builder) is disabled for this chat/agent. Enable it in the agent picker (]m / :HiveAgents)."
     end
     if vim.tbl_contains(allowed_builder, "agent_builder") then return "agent_builder", nil end
     return allowed_builder[1], nil
@@ -770,7 +770,7 @@ local function resolve_builder_name(parent_bufnr)
   if ok_reg and registry and type(registry.get_builder_names) == "function" then
     local names = registry.get_builder_names()
     if #names == 0 then
-      return nil, "Agent Builder (agent_builder) is disabled for this chat/agent. Enable it in the agent picker (gm)."
+      return nil, "Agent Builder (agent_builder) is disabled for this chat/agent. Enable it in the agent picker (]m / :HiveAgents)."
     end
     if vim.tbl_contains(names, "agent_builder") then return "agent_builder", nil end
     return names[1], nil
@@ -809,7 +809,7 @@ function M.start(parent_chat, requests)
 
   local snapshot = catalog.build_snapshot(parent_chat)
   if #(snapshot.presets or {}) == 0 then
-    return nil, "No team presets are enabled for this chat/agent. Enable at least one team preset in gm first."
+    return nil, "No team presets are enabled for this chat/agent. Enable at least one team preset in the agent picker (]m / :HiveAgents) first."
   end
 
   _next_job_seq = _next_job_seq + 1

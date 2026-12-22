@@ -5,7 +5,7 @@ If you are human, please retain attribution when reusing this file
 Author: bassamsdata | github.com/bassamsdata/hive.nvim
 ]]
 
--- Per-chat agent & model picker (gm / ]m)
+-- Per-chat agent & model picker (]m / :HiveAgents)
 -- Allows restricting which task/consult agents are available in the current chat,
 -- overriding adapter + model + reasoning_effort per agent (or multi-selected agents),
 -- switching all agents to a single model in one action, and resetting chat overrides.
@@ -402,7 +402,9 @@ local function open_snacks_picker(chat, snacks)
   end
   name_width = math.min(name_width, 24)
 
-  local title = fmt("Hive Agents (chat #%d) — <Space> toggle | m model | p all→chat | M all pick | x clear | r reset", chat.bufnr or 0)
+  local picker_keys = require("hive.picker_keys").resolve("model_picker")
+  local title_base = fmt("Hive Agents (chat #%d)", chat.bufnr or 0)
+  local title = picker_keys.hints ~= "" and fmt("%s — %s", title_base, picker_keys.hints) or title_base
 
   local actions = {
     toggle_agent = function(picker, item)
@@ -453,29 +455,8 @@ local function open_snacks_picker(chat, snacks)
     end,
   }
 
-  local list_keys = {
-    ["<Space>"] = { "toggle_agent", desc = "Toggle agent availability" },
-    ["<CR>"] = { "toggle_agent", desc = "Toggle agent availability" },
-    ["m"] = { "set_model", desc = "Set model for agent(s)" },
-    ["<M-m>"] = { "set_model", desc = "Set model for agent(s)" },
-    ["p"] = { "all_to_chat_model", desc = "Switch all agents to current chat model" },
-    ["<M-p>"] = { "all_to_chat_model", desc = "Switch all agents to current chat model" },
-    ["M"] = { "set_model_for_all", desc = "Pick one model for all agents" },
-    ["<M-a>"] = { "set_model_for_all", desc = "Pick one model for all agents" },
-    ["x"] = { "clear_override", desc = "Clear model override for agent(s)" },
-    ["<M-x>"] = { "clear_override", desc = "Clear model override for agent(s)" },
-    ["r"] = { "reset_chat", desc = "Reset all overrides & restrictions" },
-    ["<M-r>"] = { "reset_chat", desc = "Reset all overrides & restrictions" },
-  }
-
-  local input_keys = {
-    ["<CR>"] = { "toggle_agent", mode = { "n", "i" }, desc = "Toggle agent availability" },
-    ["<M-m>"] = { "set_model", mode = { "n", "i" }, desc = "Set model for agent(s)" },
-    ["<M-p>"] = { "all_to_chat_model", mode = { "n", "i" }, desc = "Switch all agents to current chat model" },
-    ["<M-a>"] = { "set_model_for_all", mode = { "n", "i" }, desc = "Pick one model for all agents" },
-    ["<M-x>"] = { "clear_override", mode = { "n", "i" }, desc = "Clear model override for agent(s)" },
-    ["<M-r>"] = { "reset_chat", mode = { "n", "i" }, desc = "Reset all overrides & restrictions" },
-  }
+  local list_keys = picker_keys.list_keys
+  local input_keys = picker_keys.input_keys
 
   snacks.picker.pick({
     title = title,
@@ -603,9 +584,40 @@ function M.get_summary()
   return table.concat(parts, ", ")
 end
 
----Register the chat buffer keymap.
+---Resolve the active CodeCompanion chat buffer (current buffer, visible chat window, or last_chat)
+---and open the agent & model picker.
+function M.open_current()
+  local ok_cc, cc = pcall(require, "codecompanion")
+  if not ok_cc or not cc then
+    notify("codecompanion.nvim is not loaded", vim.log.levels.WARN)
+    return
+  end
+
+  local chat = nil
+  if type(cc.buf_get_chat) == "function" then
+    chat = cc.buf_get_chat(vim.api.nvim_get_current_buf())
+    if not chat then
+      for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+        local buf = vim.api.nvim_win_get_buf(win)
+        if vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].filetype == "codecompanion" then
+          chat = cc.buf_get_chat(buf)
+          if chat then break end
+        end
+      end
+    end
+  end
+  if not chat and type(cc.last_chat) == "function" then chat = cc.last_chat() end
+
+  M.open(chat)
+end
+
+---Register the chat buffer keymap and :HiveAgents user command.
 ---@return nil
 function M.setup()
+  vim.api.nvim_create_user_command("HiveAgents", function()
+    M.open_current()
+  end, { desc = "Open Hive subagent & model picker for current chat" })
+
   local hive_config = require("hive.config")
 
   local ok, cc_config = pcall(require, "codecompanion.config")

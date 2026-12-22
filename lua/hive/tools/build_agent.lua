@@ -137,7 +137,7 @@ return {
         if #allowed_builder == 0 then
           return {
             status = "error",
-            data = "Agent Builder (agent_builder) is disabled for this chat/agent. Enable it in the agent picker (gm).",
+            data = "Agent Builder (agent_builder) is disabled for this chat/agent. Enable it in the agent picker (]m / :HiveAgents).",
           }
         end
       end
