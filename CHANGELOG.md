@@ -1,5 +1,13 @@
 # Changelog
 
+## [4.3.0](https://github.com/lenow55/hive.nvim/compare/v4.2.0...v4.3.0) (2026-12-25)
+
+
+### Features
+
+* **picker:** drop conflicting gm default, add :HiveAgents, and make … ([7d2f5bf](https://github.com/lenow55/hive.nvim/commit/7d2f5bfb96abeb785d0e6fa6644e81cc06fdc753))
+* **picker:** drop conflicting gm default, add :HiveAgents, and make picker keymaps configurable ([c33b7ff](https://github.com/lenow55/hive.nvim/commit/c33b7ff70ece8fdf140908b8b1e9a8f32f80fe1d))
+
 ## [4.2.0](https://github.com/lenow55/hive.nvim/compare/v4.1.0...v4.2.0) (2026-12-18)
 
 
