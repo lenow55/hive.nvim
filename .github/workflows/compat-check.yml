@@ -17,8 +17,6 @@ jobs:
         include:
           - cc_branch: main
             name: codecompanion main
-          - cc_branch: develop
-            name: codecompanion develop
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
 
